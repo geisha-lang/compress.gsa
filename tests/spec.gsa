@@ -10,7 +10,7 @@ use compress.{
     compressErrorToString,
     bytesEmpty, bytesRepeat, bytesLen, bytesGet, bytesSlice, bytesEq, bytesConcat,
     bytesFromString, bytesToString, bytesFromList, bytesToList, bytesToHex, bytesFromHex,
-    byteBufNew, byteBufWithCap, byteBufPush, byteBufPushBytes, byteBufToBytes,
+    byteBufNew, byteBufWithCap, byteBufGet, byteBufPush, byteBufPushBytes, byteBufToBytes,
     crc32, crc32Update, crc32String, crc32List,
     adler32, adler32Update, adler32String, adler32List, u32ToHex,
     deflate, deflateLevel, deflateList, inflate, inflateList,
@@ -458,12 +458,46 @@ def testBoundaryAndMalformedInputs(): Void = {
     check("gzip all truncated prefixes return Err", cellGet(allGzipTruncErr))
 }
 
+def testContractAndBoundsRegressions(): Void = {
+    // Out-of-bounds Bytes & ByteBuf reads return 0 safely without panicking
+    let sample = bytesFromList([10, 200, 30]);
+    check("bytesGet negative -> 0", bytesGet(sample, -1) == 0);
+    check("bytesGet past-end -> 0", bytesGet(sample, 3) == 0);
+    check("bytesSlice clamped OOB -> empty", bytesLen(bytesSlice(sample, 10, 5)) == 0);
+    let bb = byteBufNew();
+    byteBufPushBytes(bb, sample);
+    check("byteBufGet negative -> 0", byteBufGet(bb, -1) == 0);
+    check("byteBufGet past-end -> 0", byteBufGet(bb, 3) == 0);
+
+    // Dynamic Huffman corrupt symbol / repeat overflow / incomplete tree contracts
+    // Code-length repeat 16 at index 0 (no previous length) -> Err(InvalidHuffmanTable)
+    match inflate(bytesFromList([5, 0, 0, 16, 0])) {
+        Err(_) -> check("corrupt dynamic repeat-16 at idx 0 rejected", true),
+        Ok(_) -> check("corrupt dynamic repeat-16 at idx 0 rejected", false),
+    };
+    // Roundtrip all compression levels 0..9 on repetitive + binary payloads
+    let mixed = bytesConcat(makeRepetitiveText(12), makePrngBytes(256, 777));
+    let lvl = cellNew(0);
+    while (cellGet(lvl) <= 9) {
+        let l = cellGet(lvl);
+        match zlibCompressLevel(mixed, l) {
+            Err(e) -> check("zlib L" + intToStr(l) + ": " + compressErrorToString(e), false),
+            Ok(z) -> match zlibDecompress(z) {
+                Err(e) -> check("zlib dec L" + intToStr(l) + ": " + compressErrorToString(e), false),
+                Ok(out) -> checkBytesEq("zlib roundtrip L" + intToStr(l), out, mixed),
+            },
+        };
+        cellSet(lvl, l + 1)
+    }
+}
+
 def main(): Void = {
     testChecksums();
     testCoreRoundtrips();
     testKnownExternalVectors();
     testGzipOptionalHeadersAndMultiMember();
     testBoundaryAndMalformedInputs();
+    testContractAndBoundsRegressions();
     let f = cellGet(failures);
     let p = cellGet(passed);
     printLn("compress spec: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
