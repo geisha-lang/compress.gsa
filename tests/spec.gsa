@@ -519,6 +519,39 @@ def testContractAndBoundsRegressions(): Void = {
     check("MkBytes effective-len equality", bytesEq(overLenBytes, exactOneBytes));
     check("MkBytes effective-len crc32 matches", crc32(overLenBytes) == crc32(exactOneBytes));
     check("MkBytes effective-len adler32 matches", adler32(overLenBytes) == adler32(exactOneBytes));
+
+    // inflateAtInto streamBase isolation on non-empty out ByteBuf (RFC 1951 §3.2.3)
+    // (a) Legal LZ77 back-reference within appended stream preserves prefix + decompressed payload
+    let repPayload = bytesFromString("ABCDABCDABCDABCD");
+    match deflateLevel(repPayload, 6) {
+        Err(e) -> check("deflateLevel repPayload prep failed: " + compressErrorToString(e), false),
+        Ok(repStream) -> {
+            let prefBuf = byteBufNew();
+            byteBufPushBytes(prefBuf, bytesFromString("PREFIX:"));
+            match inflateAtInto(repStream, 0, bytesLen(repStream), prefBuf) {
+                Err(e) -> check("inflateAtInto append with prefix failed: " + compressErrorToString(e), false),
+                Ok(_) -> checkBytesEq("inflateAtInto append preserves prefix + LZ77 payload", byteBufToBytes(prefBuf), bytesFromString("PREFIX:ABCDABCDABCDABCD")),
+            }
+        },
+    };
+    // (b1) First-symbol distance back-reference on prefixed out -> Err(DistanceOutOfBounds(1, 0))
+    let badDist0Buf = byteBufNew();
+    byteBufPushBytes(badDist0Buf, bytesRepeat(88, 10));
+    let badDist0Stream = bytesFromList([3, 2, 0]);
+    match inflateAtInto(badDist0Stream, 0, bytesLen(badDist0Stream), badDist0Buf) {
+        Err(DistanceOutOfBounds(d, w)) -> check("inflateAtInto rejects back-ref at stream start", d == 1 && w == 0),
+        Err(e) -> check("inflateAtInto rejects back-ref at stream start: " + compressErrorToString(e), false),
+        Ok(_) -> check("inflateAtInto rejects back-ref at stream start", false),
+    };
+    // (b2) Back-reference crossing streamBase after 1 literal ('A') when prefix has 10 bytes -> Err(DistanceOutOfBounds(2, 1))
+    let badDistCrossBuf = byteBufNew();
+    byteBufPushBytes(badDistCrossBuf, bytesRepeat(88, 10));
+    let badDistCrossStream = bytesFromList([115, 4, 66, 0]);
+    match inflateAtInto(badDistCrossStream, 0, bytesLen(badDistCrossStream), badDistCrossBuf) {
+        Err(DistanceOutOfBounds(d, w)) -> check("inflateAtInto rejects back-ref crossing streamBase", d == 2 && w == 1),
+        Err(e) -> check("inflateAtInto rejects back-ref crossing streamBase: " + compressErrorToString(e), false),
+        Ok(_) -> check("inflateAtInto rejects back-ref crossing streamBase", false),
+    };
     // Roundtrip all compression levels 0..9 on repetitive + binary payloads
     let mixed = bytesConcat(makeRepetitiveText(12), makePrngBytes(256, 777));
     let lvl = cellNew(0);

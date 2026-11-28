@@ -1204,7 +1204,7 @@ verified def inflateStoredBlock(r: BitReader, out: ByteBuf): Result Void Compres
     }
 }
 
-verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: HuffDecoder, out: ByteBuf): Result Void CompressError = {
+verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: HuffDecoder, out: ByteBuf, streamBase: Int): Result Void CompressError = {
     let done = cellNew(false);
     let fail = cellNew(Ok(()));
     while (!cellGet(done) && match cellGet(fail) { Ok(_) -> true, Err(_) -> false }) {
@@ -1238,8 +1238,9 @@ verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: Huf
                                             Ok(extraDist) -> {
                                                 let dist = immArrGetOr(distBaseTable, dsym, 0) + extraDist;
                                                 let outLen = byteBufLen(out);
-                                                if (dist <= 0 || dist > outLen) {
-                                                    cellSet(fail, Err(DistanceOutOfBounds(dist, outLen)))
+                                                let streamLen = if (outLen > streamBase) outLen - streamBase else 0;
+                                                if (dist <= 0 || dist > streamLen) {
+                                                    cellSet(fail, Err(DistanceOutOfBounds(dist, streamLen)))
                                                 } else {
                                                     let overflow = cellNew(false);
                                                     let k = cellNew(0);
@@ -1264,7 +1265,7 @@ verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: Huf
     cellGet(fail)
 }
 
-verified def inflateDynamicBlock(r: BitReader, out: ByteBuf): Result Void CompressError = {
+verified def inflateDynamicBlock(r: BitReader, out: ByteBuf, streamBase: Int): Result Void CompressError = {
     let hlit = brReadBits(r, 5)? + 257;
     let hdist = brReadBits(r, 5)? + 1;
     let hclen = brReadBits(r, 4)? + 4;
@@ -1424,7 +1425,7 @@ verified def inflateDynamicBlock(r: BitReader, out: ByteBuf): Result Void Compre
             };
             let litDec = huffBuild(litLens, hlit, true)?;
             let distDec = huffBuild(distLens, hdist, true)?;
-            inflateHuffmanBlock(r, litDec, distDec, out)
+            inflateHuffmanBlock(r, litDec, distDec, out, streamBase)
         }
     }
 }
@@ -1439,6 +1440,8 @@ pub verified def inflateAtInto(input: Bytes, startOffset: Int, endOffset: Int, o
         Err(UnexpectedEof)
     } else {
         let r = brNew(input, s, e);
+        let initLen = byteBufLen(out);
+        let streamBase = if (initLen < 0) 0 else initLen;
         let finished = cellNew(false);
         let errState = cellNew(Ok(()));
         while (!cellGet(finished) && match cellGet(errState) { Ok(_) -> true, Err(_) -> false }) {
@@ -1449,8 +1452,8 @@ pub verified def inflateAtInto(input: Bytes, startOffset: Int, endOffset: Int, o
                     Ok(btype) -> {
                         let stepRes =
                             if (btype == 0) inflateStoredBlock(r, out)
-                            else if (btype == 1) inflateHuffmanBlock(r, fixedLitLenDecoder, fixedDistDecoder, out)
-                            else if (btype == 2) inflateDynamicBlock(r, out)
+                            else if (btype == 1) inflateHuffmanBlock(r, fixedLitLenDecoder, fixedDistDecoder, out, streamBase)
+                            else if (btype == 2) inflateDynamicBlock(r, out, streamBase)
                             else Err(InvalidBlockType(btype));
                         match stepRes {
                             Err(err) -> cellSet(errState, Err(err)),
