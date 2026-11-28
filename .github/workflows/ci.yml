@@ -81,13 +81,15 @@ jobs:
             echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Typecheck, docs, unit + Python interop tests & JS/Wasm32 smoke check
+      - name: Format, typecheck, docs, debug + release tests & JS/Wasm32 smoke check
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
+          geisha fmt --check
           geisha check
           geisha doc compress >/dev/null
           geisha test
+          geisha test --release
           geisha --src-root src --target js -o /tmp/compress_spec.mjs tests/spec.gsa
           node /tmp/compress_spec.mjs
           geisha --src-root src --target wasm32 --opt z --strip -o /tmp/compress_spec.wasm tests/spec.gsa

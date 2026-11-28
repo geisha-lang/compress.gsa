@@ -1,0 +1,68 @@
+// Thread-safety (`Send`) verification for `Bytes` and compression/decompression APIs across `std.task.spawn`.
+
+use std.result.{Ok, Err}
+use std.str.{intToStr}
+use std.task.{spawn, await}
+use sys.proc.{exit}
+use compress.{
+    Bytes,
+    bytesFromString, bytesEq,
+    crc32, adler32,
+    deflate, inflate,
+    zlibCompress, zlibDecompress,
+    gzipCompress, gzipDecompress,
+    compressErrorToString,
+}
+
+def failures: Cell Int = cellNew(0)
+def passed: Cell Int = cellNew(0)
+
+def check(name: String, cond: Bool): Void =
+    if (cond) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name);
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def main(): Void = {
+    let payload = bytesFromString("Send-safe immutable Bytes across std.task.spawn! 0123456789 repeat repeat repeat!");
+
+    // Pass immutable `Bytes` into spawned tasks and return `Bytes` results across threads.
+    let tDeflate = spawn(() -> deflate(payload));
+    let tZlib = spawn(() -> zlibCompress(payload));
+    let tGzip = spawn(() -> gzipCompress(payload));
+    let tSums = spawn(() -> (crc32(payload), adler32(payload)));
+
+    let dOut = await(tDeflate);
+    let zOut = await(tZlib);
+    let gOut = await(tGzip);
+    let (c, a) = await(tSums);
+
+    // Decompress returned `Bytes` in spawned tasks as well.
+    let tInf = spawn(() -> inflate(dOut));
+    let tZDec = spawn(() -> zlibDecompress(zOut));
+    let tGDec = spawn(() -> gzipDecompress(gOut));
+
+    match await(tInf) {
+        Ok(out) -> check("deflate/inflate Send task roundtrip", bytesEq(out, payload)),
+        Err(e) -> check("deflate/inflate Send task: " + compressErrorToString(e), false),
+    };
+    match await(tZDec) {
+        Ok(out) -> check("zlib Send task roundtrip", bytesEq(out, payload)),
+        Err(e) -> check("zlib Send task: " + compressErrorToString(e), false),
+    };
+    match await(tGDec) {
+        Ok(out) -> check("gzip Send task roundtrip", bytesEq(out, payload)),
+        Err(e) -> check("gzip Send task: " + compressErrorToString(e), false),
+    };
+    check("crc32 Send task match", c == crc32(payload));
+    check("adler32 Send task match", a == adler32(payload));
+
+    let f = cellGet(failures);
+    let p = cellGet(passed);
+    printLn("compress Send task suite: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
+    if (f > 0) {
+        exit(1)
+    } else ()
+}

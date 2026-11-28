@@ -224,13 +224,13 @@ def testGzipOptionalHeadersAndMultiMember(): Void = {
 
     // Build gzip with FEXTRA | FNAME | FCOMMENT | FHCRC (FLG = 4 | 8 | 16 | 2 = 30)
     let b = byteBufNew();
-    byteBufPush(b, 31);  // ID1
+    byteBufPush(b, 31); // ID1
     byteBufPush(b, 139); // ID2
-    byteBufPush(b, 8);   // CM
-    byteBufPush(b, 30);  // FLG = FHCRC|FEXTRA|FNAME|FCOMMENT
+    byteBufPush(b, 8); // CM
+    byteBufPush(b, 30); // FLG = FHCRC|FEXTRA|FNAME|FCOMMENT
     byteBufPush(b, 0); byteBufPush(b, 0); byteBufPush(b, 0); byteBufPush(b, 0); // MTIME
-    byteBufPush(b, 0);   // XFL
-    byteBufPush(b, 3);   // OS = Unix
+    byteBufPush(b, 0); // XFL
+    byteBufPush(b, 3); // OS = Unix
     // FEXTRA: XLEN=3, bytes "XYZ"
     byteBufPush(b, 3); byteBufPush(b, 0);
     byteBufPush(b, 88); byteBufPush(b, 89); byteBufPush(b, 90);
