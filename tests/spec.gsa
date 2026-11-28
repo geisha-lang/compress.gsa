@@ -1,0 +1,433 @@
+// Comprehensive pure-Geisha unit tests for `compress` (portable across native, js, wasm32).
+
+use std.result.{Result, Ok, Err}
+use std.str.{intToStr}
+use compress.{
+    Bytes, CompressError,
+    UnexpectedEof, InvalidBlockType, StoredLengthMismatch, InvalidHuffmanTable,
+    DistanceOutOfBounds, InvalidZlibHeader, InvalidGzipHeader, ChecksumMismatch,
+    SizeMismatch, InvalidCompressionLevel, TrailingData,
+    compressErrorToString,
+    bytesEmpty, bytesRepeat, bytesLen, bytesGet, bytesSlice, bytesEq, bytesConcat,
+    bytesFromString, bytesToString, bytesFromList, bytesToList, bytesToHex, bytesFromHex,
+    byteBufNew, byteBufWithCap, byteBufPush, byteBufPushBytes, byteBufToBytes,
+    crc32, crc32Update, crc32String, crc32List,
+    adler32, adler32Update, adler32String, adler32List, u32ToHex,
+    deflate, deflateLevel, deflateList, inflate, inflateList,
+    zlibCompress, zlibCompressLevel, zlibCompressList, zlibDecompress, zlibDecompressList,
+    gzipCompress, gzipCompressLevel, gzipCompressList, gzipDecompress, gzipDecompressList,
+}
+
+def failures: Cell Int = cellNew(0)
+def passed: Cell Int = cellNew(0)
+
+def check(name: String, cond: Bool): Void =
+    if (cond) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name);
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def checkStrEq(name: String, actual: String, expected: String): Void =
+    if (actual == expected) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name + " (expected=" + expected + ", actual=" + actual + ")");
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def checkBytesEq(name: String, actual: Bytes, expected: Bytes): Void =
+    if (bytesEq(actual, expected)) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name + " (len expected=" + intToStr(bytesLen(expected)) + ", actual=" + intToStr(bytesLen(actual)) + ")");
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def makePrngBytes(count: Int, seed: Int): Bytes = {
+    let b = byteBufWithCap(count);
+    let st = cellNew(seed);
+    let i = cellNew(0);
+    while (cellGet(i) < count) {
+        // LCG (Numerical Recipes)
+        let next = cellGet(st) * 1664525 + 1013904223;
+        cellSet(st, next);
+        byteBufPush(b, (next >>> 24) & 255);
+        cellSet(i, cellGet(i) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def makeAllBytes(repeats: Int): Bytes = {
+    let b = byteBufWithCap(256 * repeats);
+    let r = cellNew(0);
+    while (cellGet(r) < repeats) {
+        let i = cellNew(0);
+        while (cellGet(i) < 256) {
+            byteBufPush(b, cellGet(i));
+            cellSet(i, cellGet(i) + 1)
+        };
+        cellSet(r, cellGet(r) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def makeRepetitiveText(repeats: Int): Bytes = {
+    let phrase = bytesFromString("The quick brown fox jumps over the lazy dog. 0123456789! ");
+    let b = byteBufWithCap(bytesLen(phrase) * repeats);
+    let i = cellNew(0);
+    while (cellGet(i) < repeats) {
+        byteBufPushBytes(b, phrase);
+        cellSet(i, cellGet(i) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def flipByte(bs: Bytes, idx: Int, mask: Int): Bytes = {
+    let n = bytesLen(bs);
+    let b = byteBufWithCap(n);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let p = cellGet(i);
+        let v = bytesGet(bs, p);
+        byteBufPush(b, if (p == idx) v ^ mask else v);
+        cellSet(i, p + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def testChecksums(): Void = {
+    // CRC-32 standard vectors
+    checkStrEq("crc32 empty", u32ToHex(crc32(bytesEmpty())), "00000000");
+    checkStrEq("crc32 123456789", u32ToHex(crc32String("123456789")), "cbf43926");
+    checkStrEq("crc32 fox", u32ToHex(crc32String("The quick brown fox jumps over the lazy dog")), "414fa339");
+    checkStrEq("crc32 list", u32ToHex(crc32List([49, 50, 51, 52, 53, 54, 55, 56, 57])), "cbf43926");
+
+    // Streaming CRC-32
+    let c1 = crc32Update(0, bytesFromString("1234"));
+    let c2 = crc32Update(c1, bytesFromString("56789"));
+    checkStrEq("crc32 streaming", u32ToHex(c2), "cbf43926");
+
+    // Adler-32 standard vectors
+    checkStrEq("adler32 empty", u32ToHex(adler32(bytesEmpty())), "00000001");
+    checkStrEq("adler32 Wikipedia", u32ToHex(adler32String("Wikipedia")), "11e60398");
+    checkStrEq("adler32 123456789", u32ToHex(adler32String("123456789")), "091e01de");
+    checkStrEq("adler32 list", u32ToHex(adler32List([87, 105, 107, 105, 112, 101, 100, 105, 97])), "11e60398");
+
+    // Streaming Adler-32
+    let a1 = adler32Update(1, bytesFromString("Wiki"));
+    let a2 = adler32Update(a1, bytesFromString("pedia"));
+    checkStrEq("adler32 streaming", u32ToHex(a2), "11e60398");
+
+    // Large 0xFF buffer to exercise chunked modulo without signed 32-bit overflow
+    let ff6000 = bytesRepeat(255, 6000);
+    // Python3: f"{zlib.adler32(b'\xff' * 6000) & 0xffffffff:08x}" == "a49759ea"
+    checkStrEq("adler32 6000x0xFF", u32ToHex(adler32(ff6000)), "a49759ea")
+}
+
+def testRoundtripAllLevels(label: String, payload: Bytes): Void = {
+    let levels = [0, 1, 6, 9];
+    let cur = cellNew(levels);
+    while (match cellGet(cur) { Nil -> false, _ -> true }) {
+        match cellGet(cur) {
+            Cons(lvl, rest) -> {
+                let tag = label + "@L" + intToStr(lvl);
+                match deflateLevel(payload, lvl) {
+                    Err(e) -> check("deflate " + tag + ": " + compressErrorToString(e), false),
+                    Ok(d) -> match inflate(d) {
+                        Err(e) -> check("inflate " + tag + ": " + compressErrorToString(e), false),
+                        Ok(out) -> checkBytesEq("deflate/inflate " + tag, out, payload),
+                    },
+                };
+                match zlibCompressLevel(payload, lvl) {
+                    Err(e) -> check("zlibCompress " + tag + ": " + compressErrorToString(e), false),
+                    Ok(z) -> match zlibDecompress(z) {
+                        Err(e) -> check("zlibDecompress " + tag + ": " + compressErrorToString(e), false),
+                        Ok(out) -> checkBytesEq("zlib " + tag, out, payload),
+                    },
+                };
+                match gzipCompressLevel(payload, lvl) {
+                    Err(e) -> check("gzipCompress " + tag + ": " + compressErrorToString(e), false),
+                    Ok(g) -> match gzipDecompress(g) {
+                        Err(e) -> check("gzipDecompress " + tag + ": " + compressErrorToString(e), false),
+                        Ok(out) -> checkBytesEq("gzip " + tag, out, payload),
+                    },
+                };
+                cellSet(cur, rest)
+            },
+            Nil -> (),
+        }
+    }
+}
+
+def testCoreRoundtrips(): Void = {
+    testRoundtripAllLevels("empty", bytesEmpty());
+    testRoundtripAllLevels("single", bytesFromList([42]));
+    testRoundtripAllLevels("hello", bytesFromString("Hello, Geisha compress.gsa!"));
+    testRoundtripAllLevels("rle_aaa", bytesRepeat(97, 2000));
+    testRoundtripAllLevels("all_bytes", makeAllBytes(4));
+    let rep = makeRepetitiveText(200);
+    testRoundtripAllLevels("repetitive_11k", rep);
+
+    // Verify real compression happens at level 6 on repetitive text
+    let repDeflated = deflate(rep);
+    check("repetitive compresses >10x", bytesLen(repDeflated) * 10 < bytesLen(rep));
+
+    // Random incompressible data (exercises Stored fallback & Dynamic/Fixed cost selection)
+    let rnd = makePrngBytes(4096, 1234567);
+    testRoundtripAllLevels("random_4k", rnd);
+
+    // Multi-block large payload (> 70KB, spans > 65535 stored chunk & > 32768 LZ77 window)
+    let big = bytesConcat(makeRepetitiveText(600), bytesConcat(makePrngBytes(16384, 99991), makeRepetitiveText(400)));
+    testRoundtripAllLevels("multiblock_73k", big);
+
+    // List Int convenience wrappers
+    let sampleList = [0, 1, 2, 0, 255, 128, 65, 66, 67, 65, 66, 67, 65, 66, 67];
+    match inflateList(deflateList(sampleList)) {
+        Ok(out) -> check("deflateList/inflateList", bytesEq(bytesFromList(out), bytesFromList(sampleList))),
+        Err(_) -> check("deflateList/inflateList", false),
+    };
+    match zlibDecompressList(zlibCompressList(sampleList)) {
+        Ok(out) -> check("zlibList", bytesEq(bytesFromList(out), bytesFromList(sampleList))),
+        Err(_) -> check("zlibList", false),
+    };
+    match gzipDecompressList(gzipCompressList(sampleList)) {
+        Ok(out) -> check("gzipList", bytesEq(bytesFromList(out), bytesFromList(sampleList))),
+        Err(_) -> check("gzipList", false),
+    }
+}
+
+def testKnownExternalVectors(): Void = {
+    // Python3: zlib.compress(b"Hello, Geisha!").hex()
+    match bytesFromHex("789cf348cdc9c9d751704fcd2cce4854040023f804b3") {
+        Ok(z) -> match zlibDecompress(z) {
+            Ok(out) -> checkStrEq("python zlib vector", bytesToString(out), "Hello, Geisha!"),
+            Err(e) -> check("python zlib vector: " + compressErrorToString(e), false),
+        },
+        Err(_) -> check("hex decode", false),
+    };
+
+    // Python3: gzip.compress(b"Hello, Geisha!", mtime=0).hex()
+    match bytesFromHex("1f8b08000000000002fff348cdc9c9d751704fcd2cce48540400578f38380e000000") {
+        Ok(g) -> match gzipDecompress(g) {
+            Ok(out) -> checkStrEq("python gzip vector", bytesToString(out), "Hello, Geisha!"),
+            Err(e) -> check("python gzip vector: " + compressErrorToString(e), false),
+        },
+        Err(_) -> check("hex decode gzip", false),
+    }
+}
+
+def testGzipOptionalHeadersAndMultiMember(): Void = {
+    let payload = bytesFromString("gzip optional header test payload!");
+    let rawDeflate = deflate(payload);
+
+    // Build gzip with FEXTRA | FNAME | FCOMMENT | FHCRC (FLG = 4 | 8 | 16 | 2 = 30)
+    let b = byteBufNew();
+    byteBufPush(b, 31);  // ID1
+    byteBufPush(b, 139); // ID2
+    byteBufPush(b, 8);   // CM
+    byteBufPush(b, 30);  // FLG = FHCRC|FEXTRA|FNAME|FCOMMENT
+    byteBufPush(b, 0); byteBufPush(b, 0); byteBufPush(b, 0); byteBufPush(b, 0); // MTIME
+    byteBufPush(b, 0);   // XFL
+    byteBufPush(b, 3);   // OS = Unix
+    // FEXTRA: XLEN=3, bytes "XYZ"
+    byteBufPush(b, 3); byteBufPush(b, 0);
+    byteBufPush(b, 88); byteBufPush(b, 89); byteBufPush(b, 90);
+    // FNAME: "a.txt\0"
+    byteBufPushBytes(b, bytesFromString("a.txt"));
+    byteBufPush(b, 0);
+    // FCOMMENT: "ok\0"
+    byteBufPushBytes(b, bytesFromString("ok"));
+    byteBufPush(b, 0);
+    // FHCRC: low 16 bits of CRC32 of header so far
+    let hdrSoFar = byteBufToBytes(b);
+    let hcrc = crc32(hdrSoFar) & 65535;
+    byteBufPush(b, hcrc & 255);
+    byteBufPush(b, (hcrc >>> 8) & 255);
+    // Payload + CRC32 + ISIZE
+    byteBufPushBytes(b, rawDeflate);
+    let c = crc32(payload);
+    byteBufPush(b, c & 255);
+    byteBufPush(b, (c >>> 8) & 255);
+    byteBufPush(b, (c >>> 16) & 255);
+    byteBufPush(b, (c >>> 24) & 255);
+    let sz = bytesLen(payload);
+    byteBufPush(b, sz & 255);
+    byteBufPush(b, (sz >>> 8) & 255);
+    byteBufPush(b, (sz >>> 16) & 255);
+    byteBufPush(b, (sz >>> 24) & 255);
+
+    let fullGzip = byteBufToBytes(b);
+    match gzipDecompress(fullGzip) {
+        Ok(out) -> checkBytesEq("gzip FEXTRA+FNAME+FCOMMENT+FHCRC", out, payload),
+        Err(e) -> check("gzip optional headers: " + compressErrorToString(e), false),
+    };
+
+    // Corrupt FHCRC byte -> InvalidGzipHeader
+    let badHcrc = flipByte(fullGzip, bytesLen(hdrSoFar), 1);
+    match gzipDecompress(badHcrc) {
+        Err(InvalidGzipHeader(_)) -> check("gzip bad FHCRC rejected", true),
+        _ -> check("gzip bad FHCRC rejected", false),
+    };
+
+    // Concatenated multi-member gzip
+    let m1 = gzipCompress(bytesFromString("first member "));
+    let m2 = gzipCompress(bytesFromString("second member!"));
+    match gzipDecompress(bytesConcat(m1, m2)) {
+        Ok(out) -> checkStrEq("gzip multi-member", bytesToString(out), "first member second member!"),
+        Err(e) -> check("gzip multi-member: " + compressErrorToString(e), false),
+    }
+}
+
+def testBoundaryAndMalformedInputs(): Void = {
+    // Invalid compression levels
+    match deflateLevel(bytesEmpty(), -1) {
+        Err(InvalidCompressionLevel(-1)) -> check("invalid level -1", true),
+        _ -> check("invalid level -1", false),
+    };
+    match zlibCompressLevel(bytesEmpty(), 10) {
+        Err(InvalidCompressionLevel(10)) -> check("invalid level 10", true),
+        _ -> check("invalid level 10", false),
+    };
+
+    // Empty inputs
+    match inflate(bytesEmpty()) {
+        Err(UnexpectedEof) -> check("inflate empty -> UnexpectedEof", true),
+        _ -> check("inflate empty -> UnexpectedEof", false),
+    };
+    match zlibDecompress(bytesEmpty()) {
+        Err(UnexpectedEof) -> check("zlib empty -> UnexpectedEof", true),
+        _ -> check("zlib empty -> UnexpectedEof", false),
+    };
+    match gzipDecompress(bytesEmpty()) {
+        Err(UnexpectedEof) -> check("gzip empty -> UnexpectedEof", true),
+        _ -> check("gzip empty -> UnexpectedEof", false),
+    };
+
+    // Reserved BTYPE = 3 (binary: BFINAL=1, BTYPE=11 -> 0b111 = 7)
+    match inflate(bytesFromList([7])) {
+        Err(InvalidBlockType(3)) -> check("BTYPE=3 rejected", true),
+        _ -> check("BTYPE=3 rejected", false),
+    };
+
+    // Stored block LEN/NLEN mismatch
+    match inflate(bytesFromList([1, 5, 0, 0, 0, 1, 2, 3, 4, 5])) {
+        Err(StoredLengthMismatch) -> check("stored LEN/NLEN mismatch", true),
+        _ -> check("stored LEN/NLEN mismatch", false),
+    };
+
+    // Stored block truncated payload (LEN=5, NLEN=0xFFFA, only 2 bytes present)
+    match inflate(bytesFromList([1, 5, 0, 250, 255, 65, 66])) {
+        Err(UnexpectedEof) -> check("stored truncated payload", true),
+        _ -> check("stored truncated payload", false),
+    };
+
+    // Dynamic Huffman: HLIT > 286 (BFINAL=1, BTYPE=10 -> 0b101=5; HLIT=30 -> 287 > 286)
+    // bits: 1 (bfinal) | 10 (btype=2) | 11110 (hlit=30) => byte0 = 0b11110_10_1 = 0xF5 = 245
+    match inflate(bytesFromList([245, 0, 0, 0, 0, 0])) {
+        Err(InvalidHuffmanTable(_)) -> check("dynamic HLIT > 286 rejected", true),
+        _ -> check("dynamic HLIT > 286 rejected", false),
+    };
+
+    // Fixed Huffman with out-of-bounds LZ77 distance (first token is length=3 [sym 257 = 0000001], dist=1 [00000])
+    // BFINAL=1 (1), BTYPE=01 (01), sym 257 (7 bits MSB-first 0000001 -> LSB-first 1000000), dist 0 (5 bits 00000)
+    // bit stream: 1, 1, 0, 0, 0, 0, 0, 0 | 0, 1, 0, 0, 0, 0, 0, ...
+    // Wait: BTYPE=01 is bit1=1, bit2=0. sym 257 is code 0b0000001 (7 bits), emitted MSB first: 0,0,0,0,0,0,1
+    // bits 0..7: 1, 1, 0, 0, 0, 0, 0, 0 -> 0x03; bits 8..15: 0, 1, 0, 0, 0, 0, 0, 0 -> 0x02
+    match inflate(bytesFromList([3, 2, 0])) {
+        Err(DistanceOutOfBounds(1, 0)) -> check("LZ77 distance out of bounds", true),
+        _ -> check("LZ77 distance out of bounds", false),
+    };
+
+    // Zlib header validation
+    let goodZlib = zlibCompress(bytesFromString("checksum test"));
+    // Bad FCHECK
+    match zlibDecompress(flipByte(goodZlib, 1, 1)) {
+        Err(InvalidZlibHeader(_)) -> check("zlib bad FCHECK", true),
+        _ -> check("zlib bad FCHECK", false),
+    };
+    // Bad CM (CM=9, CINFO=7 -> 0x79 = 121; FLG chosen so (121*256 + flg) % 31 == 0 -> flg = 11)
+    match zlibDecompress(bytesFromList([121, 11, 3, 0, 0, 0, 0, 1])) {
+        Err(InvalidZlibHeader(_)) -> check("zlib bad CM", true),
+        _ -> check("zlib bad CM", false),
+    };
+    // FDICT = 1 (CMF=0x78=120, FLG=0xBB=187 -> (120*256+187)=30907, 30907%31=0, bit5=32 set!)
+    match zlibDecompress(bytesFromList([120, 187, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1])) {
+        Err(InvalidZlibHeader(_)) -> check("zlib FDICT rejected", true),
+        _ -> check("zlib FDICT rejected", false),
+    };
+    // Zlib Adler32 mismatch
+    match zlibDecompress(flipByte(goodZlib, bytesLen(goodZlib) - 1, 1)) {
+        Err(ChecksumMismatch(_, _)) -> check("zlib checksum mismatch", true),
+        _ -> check("zlib checksum mismatch", false),
+    };
+    // Zlib trailing garbage
+    match zlibDecompress(bytesConcat(goodZlib, bytesFromList([99]))) {
+        Err(TrailingData(1)) -> check("zlib trailing data rejected", true),
+        _ -> check("zlib trailing data rejected", false),
+    };
+
+    // Truncated at every prefix of goodZlib -> must Err, never panic
+    let t = cellNew(0);
+    let allTruncErr = cellNew(true);
+    while (cellGet(t) < bytesLen(goodZlib)) {
+        match zlibDecompress(bytesSlice(goodZlib, 0, cellGet(t))) {
+            Ok(_) -> cellSet(allTruncErr, false),
+            Err(_) -> (),
+        };
+        cellSet(t, cellGet(t) + 1)
+    };
+    check("zlib all truncated prefixes return Err", cellGet(allTruncErr));
+
+    // Gzip header & trailer validation
+    let goodGzip = gzipCompress(bytesFromString("gzip error test"));
+    match gzipDecompress(flipByte(goodGzip, 0, 1)) {
+        Err(InvalidGzipHeader(_)) -> check("gzip bad magic", true),
+        _ -> check("gzip bad magic", false),
+    };
+    match gzipDecompress(flipByte(goodGzip, 2, 1)) {
+        Err(InvalidGzipHeader(_)) -> check("gzip bad CM", true),
+        _ -> check("gzip bad CM", false),
+    };
+    match gzipDecompress(flipByte(goodGzip, 3, 128)) {
+        Err(InvalidGzipHeader(_)) -> check("gzip reserved FLG bit", true),
+        _ -> check("gzip reserved FLG bit", false),
+    };
+    match gzipDecompress(flipByte(goodGzip, bytesLen(goodGzip) - 5, 1)) {
+        Err(ChecksumMismatch(_, _)) -> check("gzip CRC32 mismatch", true),
+        _ -> check("gzip CRC32 mismatch", false),
+    };
+    match gzipDecompress(flipByte(goodGzip, bytesLen(goodGzip) - 1, 1)) {
+        Err(SizeMismatch(_, _)) -> check("gzip ISIZE mismatch", true),
+        _ -> check("gzip ISIZE mismatch", false),
+    };
+
+    // Truncated at every prefix of goodGzip -> must Err, never panic
+    let g = cellNew(0);
+    let allGzipTruncErr = cellNew(true);
+    while (cellGet(g) < bytesLen(goodGzip)) {
+        match gzipDecompress(bytesSlice(goodGzip, 0, cellGet(g))) {
+            Ok(_) -> cellSet(allGzipTruncErr, false),
+            Err(_) -> (),
+        };
+        cellSet(g, cellGet(g) + 1)
+    };
+    check("gzip all truncated prefixes return Err", cellGet(allGzipTruncErr))
+}
+
+def main(): Void = {
+    testChecksums();
+    testCoreRoundtrips();
+    testKnownExternalVectors();
+    testGzipOptionalHeadersAndMultiMember();
+    testBoundaryAndMalformedInputs();
+    let f = cellGet(failures);
+    let p = cellGet(passed);
+    printLn("compress spec: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
+    if (f > 0) {
+        // Trigger non-zero exit without sys.proc so spec.gsa remains portable to JS/Wasm32
+        let _ = arrayGet(arrayNew(1, 0), -1);
+        ()
+    } else ()
+}

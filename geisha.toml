@@ -1,0 +1,5 @@
+name = "compress"
+version = "0.1.0"
+tests = ["tests/spec.gsa", "tests/interop.gsa"]
+
+[deps]

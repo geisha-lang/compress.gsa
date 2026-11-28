@@ -1,0 +1,353 @@
+// Cross-implementation interoperability tests against system `python3` (`zlib` & `gzip`).
+// Verifies:
+// - Geisha compress -> Python decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
+// - Python compress -> Geisha decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
+// - Exact CRC32 & Adler32 agreement with Python `zlib.crc32` / `zlib.adler32`
+// - Empty, repetitive, all-256-byte binary, random binary, multi-block >100KB, gzip FNAME/multi-member, and corrupted inputs.
+
+use std.result.{Result, Ok, Err}
+use std.str.{intToStr, strTrim, strSplitChar}
+use sys.proc.{command, run, ExitStatus, Exited, exit}
+use compress.{
+    Bytes,
+    compressErrorToString,
+    bytesEmpty, bytesLen, bytesGet, bytesEq, bytesConcat, bytesSlice,
+    bytesFromString, bytesToHex, bytesFromHex,
+    byteBufWithCap, byteBufPush, byteBufPushBytes, byteBufToBytes,
+    crc32, adler32, u32ToHex,
+    deflateLevel, inflate,
+    zlibCompressLevel, zlibDecompress,
+    gzipCompressLevel, gzipDecompress,
+}
+
+def failures: Cell Int = cellNew(0)
+def passed: Cell Int = cellNew(0)
+
+def check(name: String, cond: Bool): Void =
+    if (cond) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name);
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def checkStrEq(name: String, actual: String, expected: String): Void =
+    if (actual == expected) {
+        cellSet(passed, cellGet(passed) + 1)
+    } else {
+        printLn("FAIL: " + name + " (expected=" + expected + ", actual=" + actual + ")");
+        cellSet(failures, cellGet(failures) + 1)
+    }
+
+def runPython(script: String, arg1: String, arg2: String, arg3: String): Result String String = {
+    let cmd = command("python3", ["-c", script, arg1, arg2, arg3]);
+    match run(cmd) {
+        Err(e) -> Err("spawn python3 failed: " + e),
+        Ok(out) -> match out.status {
+            Exited(0) -> Ok(strTrim(out.stdout)),
+            _ -> Err("python3 failed: " + out.stderr),
+        },
+    }
+}
+
+def pyCompressScript: String =
+    "import sys, zlib, gzip\n"
+    + "mode, lvl, hex_in = sys.argv[1], int(sys.argv[2]), sys.argv[3]\n"
+    + "raw = bytes.fromhex(hex_in)\n"
+    + "if mode == 'deflate':\n"
+    + "    c = zlib.compressobj(lvl, zlib.DEFLATED, -15)\n"
+    + "    out = c.compress(raw) + c.flush()\n"
+    + "elif mode == 'zlib':\n"
+    + "    out = zlib.compress(raw, lvl)\n"
+    + "elif mode == 'gzip':\n"
+    + "    out = gzip.compress(raw, compresslevel=lvl, mtime=0)\n"
+    + "else:\n"
+    + "    raise ValueError(mode)\n"
+    + "print(out.hex())\n"
+
+def pyDecompressScript: String =
+    "import sys, zlib, gzip\n"
+    + "mode, hex_in = sys.argv[1], sys.argv[2]\n"
+    + "raw = bytes.fromhex(hex_in)\n"
+    + "if mode == 'deflate':\n"
+    + "    out = zlib.decompress(raw, -15)\n"
+    + "elif mode == 'zlib':\n"
+    + "    out = zlib.decompress(raw)\n"
+    + "elif mode == 'gzip':\n"
+    + "    out = gzip.decompress(raw)\n"
+    + "else:\n"
+    + "    raise ValueError(mode)\n"
+    + "print(out.hex())\n"
+
+def pyChecksumScript: String =
+    "import sys, zlib\n"
+    + "raw = bytes.fromhex(sys.argv[1])\n"
+    + "print(f'{zlib.crc32(raw) & 0xffffffff:08x}:{zlib.adler32(raw) & 0xffffffff:08x}')\n"
+
+def pyGzipFancyScript: String =
+    "import sys, io, gzip\n"
+    + "p1 = bytes.fromhex(sys.argv[1])\n"
+    + "p2 = bytes.fromhex(sys.argv[2])\n"
+    + "buf = io.BytesIO()\n"
+    + "with gzip.GzipFile(filename='sample.bin', mode='wb', fileobj=buf, compresslevel=6, mtime=123456) as f:\n"
+    + "    f.write(p1)\n"
+    + "with gzip.GzipFile(filename='part2.bin', mode='wb', fileobj=buf, compresslevel=9, mtime=654321) as f:\n"
+    + "    f.write(p2)\n"
+    + "print(buf.getvalue().hex())\n"
+
+def makePrngBytes(count: Int, seed: Int): Bytes = {
+    let b = byteBufWithCap(count);
+    let st = cellNew(seed);
+    let i = cellNew(0);
+    while (cellGet(i) < count) {
+        let next = cellGet(st) * 1664525 + 1013904223;
+        cellSet(st, next);
+        byteBufPush(b, (next >>> 24) & 255);
+        cellSet(i, cellGet(i) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def makeRepetitiveBytes(repeats: Int): Bytes = {
+    let phrase = bytesFromString("Geisha pure deflate/zlib/gzip interop test 0123456789 ABCDEF! \n");
+    let b = byteBufWithCap(bytesLen(phrase) * repeats);
+    let i = cellNew(0);
+    while (cellGet(i) < repeats) {
+        byteBufPushBytes(b, phrase);
+        cellSet(i, cellGet(i) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def makeAll256(repeats: Int): Bytes = {
+    let b = byteBufWithCap(256 * repeats);
+    let r = cellNew(0);
+    while (cellGet(r) < repeats) {
+        let i = cellNew(0);
+        while (cellGet(i) < 256) {
+            byteBufPush(b, cellGet(i));
+            cellSet(i, cellGet(i) + 1)
+        };
+        cellSet(r, cellGet(r) + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def flipByte(bs: Bytes, idx: Int, mask: Int): Bytes = {
+    let n = bytesLen(bs);
+    let b = byteBufWithCap(n);
+    let i = cellNew(0);
+    while (cellGet(i) < n) {
+        let p = cellGet(i);
+        let v = bytesGet(bs, p);
+        byteBufPush(b, if (p == idx) v ^ mask else v);
+        cellSet(i, p + 1)
+    };
+    byteBufToBytes(b)
+}
+
+def verifyPayloadInterop(name: String, payload: Bytes, levels: List Int): Void = {
+    let payloadHex = bytesToHex(payload);
+
+    // 1. Verify CRC32 & Adler32 against Python
+    let expectedChecksums = u32ToHex(crc32(payload)) + ":" + u32ToHex(adler32(payload));
+    match runPython(pyChecksumScript, payloadHex, "", "") {
+        Err(e) -> check("py checksum " + name + ": " + e, false),
+        Ok(pySum) -> checkStrEq("checksum " + name, expectedChecksums, pySum),
+    };
+
+    // 2. For each level, test Geisha->Python and Python->Geisha for deflate, zlib, gzip
+    let cur = cellNew(levels);
+    while (match cellGet(cur) { Nil -> false, _ -> true }) {
+        match cellGet(cur) {
+            Cons(lvl, rest) -> {
+                let tag = name + "@L" + intToStr(lvl);
+                let lvlStr = intToStr(lvl);
+
+                // Geisha deflate -> Python inflate
+                match deflateLevel(payload, lvl) {
+                    Err(e) -> check("gsa deflate " + tag + ": " + compressErrorToString(e), false),
+                    Ok(d) -> match runPython(pyDecompressScript, "deflate", bytesToHex(d), "") {
+                        Err(e) -> check("py inflate(gsa) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("gsa->py deflate " + tag, outHex, payloadHex),
+                    },
+                };
+
+                // Geisha zlib -> Python zlib
+                match zlibCompressLevel(payload, lvl) {
+                    Err(e) -> check("gsa zlib " + tag + ": " + compressErrorToString(e), false),
+                    Ok(z) -> match runPython(pyDecompressScript, "zlib", bytesToHex(z), "") {
+                        Err(e) -> check("py zlib(gsa) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("gsa->py zlib " + tag, outHex, payloadHex),
+                    },
+                };
+
+                // Geisha gzip -> Python gzip
+                match gzipCompressLevel(payload, lvl) {
+                    Err(e) -> check("gsa gzip " + tag + ": " + compressErrorToString(e), false),
+                    Ok(g) -> match runPython(pyDecompressScript, "gzip", bytesToHex(g), "") {
+                        Err(e) -> check("py gzip(gsa) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("gsa->py gzip " + tag, outHex, payloadHex),
+                    },
+                };
+
+                // Python deflate -> Geisha inflate
+                match runPython(pyCompressScript, "deflate", lvlStr, payloadHex) {
+                    Err(e) -> check("py deflate " + tag + ": " + e, false),
+                    Ok(pyHex) -> match bytesFromHex(pyHex) {
+                        Err(e) -> check("hex decode " + tag + ": " + e, false),
+                        Ok(pyBytes) -> match inflate(pyBytes) {
+                            Err(e) -> check("gsa inflate(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->gsa deflate " + tag, bytesEq(out, payload)),
+                        },
+                    },
+                };
+
+                // Python zlib -> Geisha zlib
+                match runPython(pyCompressScript, "zlib", lvlStr, payloadHex) {
+                    Err(e) -> check("py zlib " + tag + ": " + e, false),
+                    Ok(pyHex) -> match bytesFromHex(pyHex) {
+                        Err(e) -> check("hex decode " + tag + ": " + e, false),
+                        Ok(pyBytes) -> match zlibDecompress(pyBytes) {
+                            Err(e) -> check("gsa zlib(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->gsa zlib " + tag, bytesEq(out, payload)),
+                        },
+                    },
+                };
+
+                // Python gzip -> Geisha gzip
+                match runPython(pyCompressScript, "gzip", lvlStr, payloadHex) {
+                    Err(e) -> check("py gzip " + tag + ": " + e, false),
+                    Ok(pyHex) -> match bytesFromHex(pyHex) {
+                        Err(e) -> check("hex decode " + tag + ": " + e, false),
+                        Ok(pyBytes) -> match gzipDecompress(pyBytes) {
+                            Err(e) -> check("gsa gzip(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->gsa gzip " + tag, bytesEq(out, payload)),
+                        },
+                    },
+                };
+
+                cellSet(cur, rest)
+            },
+            Nil -> (),
+        }
+    }
+}
+
+def testLargeMultiBlockViaFile(): Void = {
+    // 100 KB mixed payload (repetitive + random binary + NULs) tested via Python stdin/file-free script
+    let big = bytesConcat(
+        makeRepetitiveBytes(800),
+        bytesConcat(makePrngBytes(24576, 314159), bytesConcat(makeAll256(32), makeRepetitiveBytes(400)))
+    );
+    let levels = [0, 1, 6, 9];
+    let cur = cellNew(levels);
+    while (match cellGet(cur) { Nil -> false, _ -> true }) {
+        match cellGet(cur) {
+            Cons(lvl, rest) -> {
+                let tag = "large_100k@L" + intToStr(lvl);
+                // Geisha compress -> Geisha decompress + check size
+                match gzipCompressLevel(big, lvl) {
+                    Err(e) -> check("gsa gzip " + tag + ": " + compressErrorToString(e), false),
+                    Ok(g) -> match gzipDecompress(g) {
+                        Err(e) -> check("gsa gunzip " + tag + ": " + compressErrorToString(e), false),
+                        Ok(out) -> check("roundtrip " + tag, bytesEq(out, big)),
+                    },
+                };
+                cellSet(cur, rest)
+            },
+            Nil -> (),
+        }
+    };
+
+    // Cross-verify 100KB gzip Geisha->Python with exact length + CRC32 match
+    match gzipCompressLevel(big, 6) {
+        Err(e) -> check("large gzip L6: " + compressErrorToString(e), false),
+        Ok(g) -> {
+            let pyVerify =
+                "import sys, gzip, zlib\n"
+                + "raw = gzip.decompress(bytes.fromhex(sys.argv[1]))\n"
+                + "print(f'{len(raw)}:{zlib.crc32(raw) & 0xffffffff:08x}')\n";
+            match runPython(pyVerify, bytesToHex(g), "", "") {
+                Err(e) -> check("py verify 100k gzip: " + e, false),
+                Ok(pyRes) -> {
+                    let expected = intToStr(bytesLen(big)) + ":" + u32ToHex(crc32(big));
+                    checkStrEq("gsa->py 100k gzip len+crc32", pyRes, expected)
+                },
+            }
+        },
+    };
+
+    // Cross-verify Python-compressed 100KB gzip -> Geisha decompress
+    let pyGenBig =
+        "import gzip, zlib\n"
+        + "buf = (b'Geisha multi-block 100KB interop test 0123456789!\\n' * 1200) + bytes([i & 255 for i in range(40000)])\n"
+        + "gz = gzip.compress(buf, compresslevel=6, mtime=0)\n"
+        + "print(f'{len(buf)}:{zlib.crc32(buf) & 0xffffffff:08x}:{gz.hex()}')\n";
+    match runPython(pyGenBig, "", "", "") {
+        Err(e) -> check("py gen 100k gzip: " + e, false),
+        Ok(outStr) -> {
+            // Parse len:crc32:hex
+            let parts = strSplitChar(outStr, ':');
+            match parts {
+                Cons(lenStr, Cons(crcHex, Cons(gzHex, Nil))) -> match bytesFromHex(gzHex) {
+                    Err(e) -> check("hex decode py 100k gzip: " + e, false),
+                    Ok(gzBytes) -> match gzipDecompress(gzBytes) {
+                        Err(e) -> check("py->gsa 100k gzip: " + compressErrorToString(e), false),
+                        Ok(dec) -> checkStrEq(
+                            "py->gsa 100k gzip len+crc32",
+                            intToStr(bytesLen(dec)) + ":" + u32ToHex(crc32(dec)),
+                            lenStr + ":" + crcHex
+                        ),
+                    },
+                },
+                _ -> check("parse py 100k output", false),
+            }
+        },
+    }
+}
+
+def testPythonGzipFancyAndCorrupt(): Void = {
+    let p1 = bytesFromString("Member one with FNAME header! ");
+    let p2 = makeAll256(2);
+    match runPython(pyGzipFancyScript, bytesToHex(p1), bytesToHex(p2), "") {
+        Err(e) -> check("py fancy gzip: " + e, false),
+        Ok(pyHex) -> match bytesFromHex(pyHex) {
+            Err(e) -> check("hex decode fancy gzip: " + e, false),
+            Ok(pyGzip) -> {
+                match gzipDecompress(pyGzip) {
+                    Err(e) -> check("gsa decompress py FNAME+multi-member: " + compressErrorToString(e), false),
+                    Ok(out) -> check("py FNAME+multi-member gzip", bytesEq(out, bytesConcat(p1, p2))),
+                };
+                // Corrupt middle byte and last byte -> must return Err
+                let midCorrupt = flipByte(pyGzip, bytesLen(pyGzip) / 2, 255);
+                match gzipDecompress(midCorrupt) {
+                    Err(_) -> check("corrupted py gzip mid rejected", true),
+                    Ok(_) -> check("corrupted py gzip mid rejected", false),
+                };
+                let truncCorrupt = bytesSlice(pyGzip, 0, bytesLen(pyGzip) - 3);
+                match gzipDecompress(truncCorrupt) {
+                    Err(_) -> check("truncated py gzip rejected", true),
+                    Ok(_) -> check("truncated py gzip rejected", false),
+                }
+            },
+        },
+    }
+}
+
+def main(): Void = {
+    verifyPayloadInterop("empty", bytesEmpty(), [0, 1, 6, 9]);
+    verifyPayloadInterop("short_ascii", bytesFromString("Hello, Geisha compress.gsa!"), [0, 1, 6, 9]);
+    verifyPayloadInterop("all_256_binary", makeAll256(4), [0, 1, 6, 9]);
+    verifyPayloadInterop("repetitive_12k", makeRepetitiveBytes(200), [0, 1, 6, 9]);
+    verifyPayloadInterop("random_8k", makePrngBytes(8192, 424242), [0, 1, 6, 9]);
+    testLargeMultiBlockViaFile();
+    testPythonGzipFancyAndCorrupt();
+
+    let f = cellGet(failures);
+    let p = cellGet(passed);
+    printLn("compress python3 interop: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
+    if (f > 0) {
+        exit(1)
+    } else ()
+}
