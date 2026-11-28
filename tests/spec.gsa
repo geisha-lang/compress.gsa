@@ -5,7 +5,7 @@ use std.str.{intToStr}
 use compress.{
     Bytes, CompressError,
     UnexpectedEof, InvalidBlockType, StoredLengthMismatch, InvalidHuffmanTable,
-    DistanceOutOfBounds, InvalidZlibHeader, InvalidGzipHeader, ChecksumMismatch,
+    InvalidSymbol, DistanceOutOfBounds, InvalidZlibHeader, InvalidGzipHeader, ChecksumMismatch,
     SizeMismatch, InvalidCompressionLevel, TrailingData,
     compressErrorToString,
     bytesEmpty, bytesRepeat, bytesLen, bytesGet, bytesSlice, bytesEq, bytesConcat,
@@ -328,6 +328,48 @@ def testBoundaryAndMalformedInputs(): Void = {
     match inflate(bytesFromList([245, 0, 0, 0, 0, 0])) {
         Err(InvalidHuffmanTable(_)) -> check("dynamic HLIT > 286 rejected", true),
         _ -> check("dynamic HLIT > 286 rejected", false),
+    };
+
+    // RFC 1951 §3.2.7: Dynamic Huffman HDIST=31/32 (1..32 distance slots) positive & negative regression tests
+    // HDIST=31 with slot 30 length=0 -> valid, decompresses to "aaaa"
+    match bytesFromHex("0dde0104000000802000000000000000000000000001000000000000000000000000000000000000001f0000006001") {
+        Ok(bs) -> match inflate(bs) {
+            Ok(out) -> checkStrEq("dynamic HDIST=31 unused slot 30", bytesToString(out), "aaaa"),
+            Err(e) -> check("dynamic HDIST=31 unused slot 30: " + compressErrorToString(e), false),
+        },
+        Err(_) -> check("hex d31_ok", false),
+    };
+    // HDIST=32 with slots 30,31 length=0 -> valid, decompresses to "aaaa"
+    match bytesFromHex("0ddf0104000000802000000000000000000000000001000000000000000000000000000000000000001f000000c002") {
+        Ok(bs) -> match inflate(bs) {
+            Ok(out) -> checkStrEq("dynamic HDIST=32 unused slots 30..31", bytesToString(out), "aaaa"),
+            Err(e) -> check("dynamic HDIST=32 unused slots 30..31: " + compressErrorToString(e), false),
+        },
+        Err(_) -> check("hex d32_ok_zero", false),
+    };
+    // HDIST=32 with slot 31 coded but unreferenced in data -> valid, decompresses to "aaaa"
+    match bytesFromHex("0ddf0104000000802000000000000000000000000001000000000000000000000000000000000000001f0000009005") {
+        Ok(bs) -> match inflate(bs) {
+            Ok(out) -> checkStrEq("dynamic HDIST=32 coded unused slot 31", bytesToString(out), "aaaa"),
+            Err(e) -> check("dynamic HDIST=32 coded unused slot 31: " + compressErrorToString(e), false),
+        },
+        Err(_) -> check("hex d32_ok_unused31", false),
+    };
+    // HDIST=31 actually referencing reserved distance symbol 30 -> Err(InvalidSymbol(30))
+    match bytesFromHex("0dde0104000000802000000000000000000000000001000000000000000000000000000000000000001f000000c803") {
+        Ok(bs) -> match inflate(bs) {
+            Err(InvalidSymbol(30)) -> check("dynamic HDIST=31 ref sym 30 rejected", true),
+            _ -> check("dynamic HDIST=31 ref sym 30 rejected", false),
+        },
+        Err(_) -> check("hex d31_bad30", false),
+    };
+    // HDIST=32 actually referencing reserved distance symbol 31 -> Err(InvalidSymbol(31))
+    match bytesFromHex("0ddf0104000000802000000000000000000000000001000000000000000000000000000000000000001f0000009007") {
+        Ok(bs) -> match inflate(bs) {
+            Err(InvalidSymbol(31)) -> check("dynamic HDIST=32 ref sym 31 rejected", true),
+            _ -> check("dynamic HDIST=32 ref sym 31 rejected", false),
+        },
+        Err(_) -> check("hex d32_bad31", false),
     };
 
     // Fixed Huffman with out-of-bounds LZ77 distance (first token is length=3 [sym 257 = 0000001], dist=1 [00000])

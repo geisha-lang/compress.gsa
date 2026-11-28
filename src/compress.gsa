@@ -1010,8 +1010,8 @@ def inflateDynamicBlock(r: BitReader, out: ByteBuf): Result Void CompressError =
     let hclen = brReadBits(r, 4)? + 4;
     if (hlit > 286) {
         Err(InvalidHuffmanTable("HLIT exceeds 286"))
-    } else if (hdist > 30) {
-        Err(InvalidHuffmanTable("HDIST exceeds 30"))
+    } else if (hdist > 32) {
+        Err(InvalidHuffmanTable("HDIST exceeds 32"))
     } else {
         let clLens = arrayNew(19, 0);
         let i = cellNew(0);
