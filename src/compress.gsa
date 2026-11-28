@@ -111,9 +111,12 @@ verified def immArrGetOr(arr: ImmArray Int, idx: Int, fallback: Int): Int
     ensures r -> (idx < 0 || idx >= immArrayLen(arr)) ==> r == fallback
 = if (idx < 0 || idx >= immArrayLen(arr)) fallback else immArrayGet(arr, idx)
 
+verified def iaEffectiveLen(arr: ImmArray Int, n: Int): Int
+    ensures r -> 0 <= r && r <= immArrayLen(arr)
+= if (n < 0) 0 else if (n > immArrayLen(arr)) immArrayLen(arr) else n
+
 verified def iaBytesSlice(arr: ImmArray Int, n: Int, start: Int, len: Int): Bytes = {
-    let arrLen = immArrayLen(arr);
-    let safeN = if (n < 0) 0 else if (n > arrLen) arrLen else n;
+    let safeN = iaEffectiveLen(arr, n);
     let s = if (start < 0) 0 else if (start > safeN) safeN else start;
     let avail = safeN - s;
     let l = if (len < 0) 0 else if (len > avail) avail else len;
@@ -130,15 +133,16 @@ verified def iaBytesSlice(arr: ImmArray Int, n: Int, start: Int, len: Int): Byte
     MkBytes(arrayFreeze(out), l)
 }
 
-verified def iaBytesEq(arrA: ImmArray Int, lenA: Int, arrB: ImmArray Int, lenB: Int): Bool =
-    if (lenA != lenB) false
-    else if (lenA <= 0) true
-    else if (lenA > immArrayLen(arrA) || lenB > immArrayLen(arrB)) false
+verified def iaBytesEq(arrA: ImmArray Int, lenA: Int, arrB: ImmArray Int, lenB: Int): Bool = {
+    let la = iaEffectiveLen(arrA, lenA);
+    let lb = iaEffectiveLen(arrB, lenB);
+    if (la != lb) false
+    else if (la <= 0) true
     else {
         let i = cellNew(0);
         let ok = cellNew(true);
-        while (cellGet(i) < lenA && cellGet(ok))
-            invariant cellGet(i) >= 0 && cellGet(i) <= lenA
+        while (cellGet(i) < la && cellGet(ok))
+            invariant cellGet(i) >= 0 && cellGet(i) <= la
         {
             let idx = cellGet(i);
             if ((immArrayGet(arrA, idx) & 255) != (immArrayGet(arrB, idx) & 255)) {
@@ -148,10 +152,11 @@ verified def iaBytesEq(arrA: ImmArray Int, lenA: Int, arrB: ImmArray Int, lenB: 
         };
         cellGet(ok)
     }
+}
 
 verified def iaBytesConcat(arrA: ImmArray Int, lenA: Int, arrB: ImmArray Int, lenB: Int): Bytes = {
-    let la = if (lenA < 0) 0 else if (lenA > immArrayLen(arrA)) immArrayLen(arrA) else lenA;
-    let lb0 = if (lenB < 0) 0 else if (lenB > immArrayLen(arrB)) immArrayLen(arrB) else lenB;
+    let la = iaEffectiveLen(arrA, lenA);
+    let lb0 = iaEffectiveLen(arrB, lenB);
     let lb = if (lb0 > 2147483647 - la) 2147483647 - la else lb0;
     let total = la + lb;
     let cap = if (total < 1) 1 else total;
@@ -176,7 +181,7 @@ verified def iaBytesConcat(arrA: ImmArray Int, lenA: Int, arrB: ImmArray Int, le
 }
 
 verified def iaBytesToString(arr: ImmArray Int, n: Int): String = {
-    let lim = if (n < 0) 0 else if (n > immArrayLen(arr)) immArrayLen(arr) else n;
+    let lim = iaEffectiveLen(arr, n);
     let out = bufWithCap(lim);
     let i = cellNew(0);
     while (cellGet(i) < lim)
@@ -190,7 +195,7 @@ verified def iaBytesToString(arr: ImmArray Int, n: Int): String = {
 }
 
 verified def iaBytesToList(arr: ImmArray Int, n: Int): List Int = {
-    let lim = if (n < 0) 0 else if (n > immArrayLen(arr)) immArrayLen(arr) else n;
+    let lim = iaEffectiveLen(arr, n);
     let acc = cellNew(Nil);
     let i = cellNew(lim - 1);
     while (cellGet(i) >= 0)
@@ -204,7 +209,7 @@ verified def iaBytesToList(arr: ImmArray Int, n: Int): List Int = {
 }
 
 verified def iaBytesToVec(arr: ImmArray Int, n: Int): Vec Int = {
-    let lim = if (n < 0) 0 else if (n > immArrayLen(arr)) immArrayLen(arr) else n;
+    let lim = iaEffectiveLen(arr, n);
     let v = vecWithCap(if (lim < 1) 1 else lim);
     let i = cellNew(0);
     while (cellGet(i) < lim)
@@ -227,7 +232,7 @@ verified def hexNibble(b: Int): Int =
     else -1
 
 verified def iaBytesToHex(arr: ImmArray Int, n: Int): String = {
-    let lim = if (n < 0) 0 else if (n > immArrayLen(arr)) immArrayLen(arr) else n;
+    let lim = iaEffectiveLen(arr, n);
     let cap = if (lim > 1073741823) 2147483647 else lim * 2;
     let out = bufWithCap(cap);
     let i = cellNew(0);
@@ -333,8 +338,13 @@ pub verified def bytesRepeat(byteVal: Int, count: Int): Bytes = {
 }
 
 /// Return the number of bytes in `bs`.
-pub verified def bytesLen(bs: Bytes): Int = match bs {
-    MkBytes(_, n) -> n,
+pub verified def bytesLen(bs: Bytes): Int
+    ensures r -> r >= 0
+= match bs {
+    MkBytes(arr, n) -> {
+        let len = iaEffectiveLen(arr, n);
+        if (len < 0) 0 else len
+    },
 }
 
 /// Return `true` when `bs` contains zero bytes.
@@ -342,7 +352,10 @@ pub verified def bytesIsEmpty(bs: Bytes): Bool = bytesLen(bs) == 0
 
 /// Return the unsigned byte (`0..255`) at `idx`, or `0` if out of bounds.
 pub verified def bytesGet(bs: Bytes, idx: Int): Int = match bs {
-    MkBytes(arr, n) -> if (idx < 0 || idx >= n) 0 else immArrGetOr(arr, idx, 0) & 255,
+    MkBytes(arr, n) -> {
+        let effN = iaEffectiveLen(arr, n);
+        if (idx < 0 || idx >= effN) 0 else immArrGetOr(arr, idx, 0) & 255
+    },
 }
 
 /// Return a contiguous slice `[start, start + len)` clamped to valid bounds.
@@ -496,14 +509,14 @@ pub verified def byteBufGet(b: ByteBuf, idx: Int): Int = match b {
     MkByteBuf(arrCell, lenCell, _) -> mutArrGetByteOr(cellGet(arrCell), cellGet(lenCell), idx, 0),
 }
 
-verified def byteBufEnsure(b: ByteBuf, needed: Int): Void = match b {
+verified def byteBufEnsure(b: ByteBuf, needed: Int): Bool = match b {
     MkByteBuf(arrCell, lenCell, capCell) -> {
         let curLen = cellGet(lenCell);
         let curCap = cellGet(capCell);
-        if (needed <= 0 || curLen < 0 || curLen > 2147483647 - needed) ()
+        if (needed < 0 || curLen < 0 || curLen > 2147483647 - needed) false
         else {
             let target = curLen + needed;
-            if (target > curCap) {
+            if (target > curCap || target > arrayLen(cellGet(arrCell))) {
                 let startCap = if (curCap < 32) 32 else if (curCap > 1073741823) 2147483647 else curCap * 2;
                 let newCap = cellNew(startCap);
                 while (cellGet(newCap) < target && cellGet(newCap) <= 1073741823) {
@@ -512,73 +525,125 @@ verified def byteBufEnsure(b: ByteBuf, needed: Int): Void = match b {
                 let nc = if (cellGet(newCap) < target) target else cellGet(newCap);
                 let grown = mutArrGrowCopy(cellGet(arrCell), curLen, nc);
                 cellSet(arrCell, grown);
-                cellSet(capCell, nc)
-            } else ()
+                cellSet(capCell, nc);
+                arrayLen(grown) >= target
+            } else {
+                arrayLen(cellGet(arrCell)) >= target
+            }
+        }
+    },
+}
+
+verified def byteBufTryPush(b: ByteBuf, byteVal: Int): Bool =
+    if (!byteBufEnsure(b, 1)) false
+    else match b {
+        MkByteBuf(arrCell, lenCell, _) -> {
+            let idx = cellGet(lenCell);
+            let arr = cellGet(arrCell);
+            if (idx < 0 || idx >= arrayLen(arr)) false
+            else {
+                mutArrSetByte(arr, idx, byteVal);
+                cellSet(lenCell, idx + 1);
+                true
+            }
+        },
+    }
+
+verified def byteBufTryPushU16LE(b: ByteBuf, v: Int): Bool =
+    if (!byteBufEnsure(b, 2)) false
+    else match b {
+        MkByteBuf(arrCell, lenCell, _) -> {
+            let idx = cellGet(lenCell);
+            let arr = cellGet(arrCell);
+            if (idx < 0 || idx > arrayLen(arr) - 2) false
+            else {
+                mutArrSetU16LE(arr, idx, v);
+                cellSet(lenCell, idx + 2);
+                true
+            }
+        },
+    }
+
+verified def byteBufTryPushU32LE(b: ByteBuf, v: Int): Bool =
+    if (!byteBufEnsure(b, 4)) false
+    else match b {
+        MkByteBuf(arrCell, lenCell, _) -> {
+            let idx = cellGet(lenCell);
+            let arr = cellGet(arrCell);
+            if (idx < 0 || idx > arrayLen(arr) - 4) false
+            else {
+                mutArrSetU32LE(arr, idx, v);
+                cellSet(lenCell, idx + 4);
+                true
+            }
+        },
+    }
+
+verified def byteBufTryPushU32BE(b: ByteBuf, v: Int): Bool =
+    if (!byteBufEnsure(b, 4)) false
+    else match b {
+        MkByteBuf(arrCell, lenCell, _) -> {
+            let idx = cellGet(lenCell);
+            let arr = cellGet(arrCell);
+            if (idx < 0 || idx > arrayLen(arr) - 4) false
+            else {
+                mutArrSetU32BE(arr, idx, v);
+                cellSet(lenCell, idx + 4);
+                true
+            }
+        },
+    }
+
+verified def byteBufTryPushBytes(b: ByteBuf, src: Bytes): Bool = match src {
+    MkBytes(srcArr, n) -> {
+        let effN = iaEffectiveLen(srcArr, n);
+        if (effN <= 0) true
+        else if (!byteBufEnsure(b, effN)) false
+        else match b {
+            MkByteBuf(dstCell, lenCell, _) -> {
+                let base = cellGet(lenCell);
+                let dst = cellGet(dstCell);
+                if (base < 0 || effN > arrayLen(dst) - base) false
+                else {
+                    let copied = mutArrCopyFromImm(dst, base, srcArr, effN);
+                    if (copied == effN) {
+                        cellSet(lenCell, base + copied);
+                        true
+                    } else false
+                }
+            },
         }
     },
 }
 
 /// Append a single byte (`byteVal & 255`) to `b`.
 pub verified def byteBufPush(b: ByteBuf, byteVal: Int): Void = {
-    byteBufEnsure(b, 1);
-    match b {
-        MkByteBuf(arrCell, lenCell, _) -> {
-            let idx = cellGet(lenCell);
-            mutArrSetByte(cellGet(arrCell), idx, byteVal);
-            cellSet(lenCell, idx + 1)
-        },
-    }
+    let _ = byteBufTryPush(b, byteVal);
+    ()
 }
 
 /// Append a 16-bit little-endian integer to `b`.
 pub verified def byteBufPushU16LE(b: ByteBuf, v: Int): Void = {
-    byteBufEnsure(b, 2);
-    match b {
-        MkByteBuf(arrCell, lenCell, _) -> {
-            let idx = cellGet(lenCell);
-            mutArrSetU16LE(cellGet(arrCell), idx, v);
-            cellSet(lenCell, idx + 2)
-        },
-    }
+    let _ = byteBufTryPushU16LE(b, v);
+    ()
 }
 
 /// Append a 32-bit little-endian integer to `b`.
 pub verified def byteBufPushU32LE(b: ByteBuf, v: Int): Void = {
-    byteBufEnsure(b, 4);
-    match b {
-        MkByteBuf(arrCell, lenCell, _) -> {
-            let idx = cellGet(lenCell);
-            mutArrSetU32LE(cellGet(arrCell), idx, v);
-            cellSet(lenCell, idx + 4)
-        },
-    }
+    let _ = byteBufTryPushU32LE(b, v);
+    ()
 }
 
 /// Append a 32-bit big-endian integer to `b`.
 pub verified def byteBufPushU32BE(b: ByteBuf, v: Int): Void = {
-    byteBufEnsure(b, 4);
-    match b {
-        MkByteBuf(arrCell, lenCell, _) -> {
-            let idx = cellGet(lenCell);
-            mutArrSetU32BE(cellGet(arrCell), idx, v);
-            cellSet(lenCell, idx + 4)
-        },
-    }
+    let _ = byteBufTryPushU32BE(b, v);
+    ()
 }
 
 /// Append all bytes from `src` to `b`.
-pub verified def byteBufPushBytes(b: ByteBuf, src: Bytes): Void = match src {
-    MkBytes(srcArr, n) ->
-        if (n > 0) {
-            byteBufEnsure(b, n);
-            match b {
-                MkByteBuf(dstCell, lenCell, _) -> {
-                    let base = cellGet(lenCell);
-                    let copied = mutArrCopyFromImm(cellGet(dstCell), base, srcArr, n);
-                    cellSet(lenCell, base + copied)
-                },
-            }
-        } else (),
+pub verified def byteBufPushBytes(b: ByteBuf, src: Bytes): Void = {
+    let _ = byteBufTryPushBytes(b, src);
+    ()
 }
 
 /// Freeze `b` into an immutable, `Send`-safe `Bytes` snapshot.
@@ -631,7 +696,7 @@ verified def crc32UpdateSliceArr(
 ): Int = {
     if (immArrayLen(tbl) < 256) crc
     else {
-        let total = if (srcLen < 0) 0 else if (srcLen > immArrayLen(srcArr)) immArrayLen(srcArr) else srcLen;
+        let total = iaEffectiveLen(srcArr, srcLen);
         let start = if (offset < 0) 0 else if (offset > total) total else offset;
         let avail = total - start;
         let count = if (len < 0) 0 else if (len > avail) avail else len;
@@ -1117,17 +1182,24 @@ verified def inflateStoredBlock(r: BitReader, out: ByteBuf): Result Void Compres
         Err(StoredLengthMismatch)
     } else {
         let pos = cellGet(r.brPos);
-        if (pos + len > r.brEnd) {
+        if (len < 0 || len > r.brEnd - pos) {
             Err(UnexpectedEof)
         } else {
+            let overflow = cellNew(false);
             let i = cellNew(0);
-            while (cellGet(i) < len) {
+            while (cellGet(i) < len && !cellGet(overflow)) {
                 let idx = cellGet(i);
-                byteBufPush(out, bytesGet(r.brData, pos + idx));
+                if (!byteBufTryPush(out, bytesGet(r.brData, pos + idx))) {
+                    cellSet(overflow, true)
+                } else ();
                 cellSet(i, idx + 1)
             };
-            cellSet(r.brPos, pos + len);
-            Ok(())
+            if (cellGet(overflow)) {
+                Err(SizeMismatch(2147483647, -1))
+            } else {
+                cellSet(r.brPos, pos + len);
+                Ok(())
+            }
         }
     }
 }
@@ -1140,7 +1212,9 @@ verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: Huf
             Err(e) -> cellSet(fail, Err(e)),
             Ok(sym) ->
                 if (sym < 256) {
-                    byteBufPush(out, sym)
+                    if (!byteBufTryPush(out, sym)) {
+                        cellSet(fail, Err(SizeMismatch(2147483647, -1)))
+                    } else ()
                 } else if (sym == 256) {
                     cellSet(done, true)
                 } else if (sym > 285) {
@@ -1167,10 +1241,14 @@ verified def inflateHuffmanBlock(r: BitReader, litDec: HuffDecoder, distDec: Huf
                                                 if (dist <= 0 || dist > outLen) {
                                                     cellSet(fail, Err(DistanceOutOfBounds(dist, outLen)))
                                                 } else {
+                                                    let overflow = cellNew(false);
                                                     let k = cellNew(0);
-                                                    while (cellGet(k) < matchLen) {
+                                                    while (cellGet(k) < matchLen && !cellGet(overflow)) {
                                                         let curLen = byteBufLen(out);
-                                                        byteBufPush(out, byteBufGet(out, curLen - dist));
+                                                        if (!byteBufTryPush(out, byteBufGet(out, curLen - dist))) {
+                                                            cellSet(overflow, true);
+                                                            cellSet(fail, Err(SizeMismatch(2147483647, -1)))
+                                                        } else ();
                                                         cellSet(k, cellGet(k) + 1)
                                                     }
                                                 }
@@ -1351,10 +1429,9 @@ verified def inflateDynamicBlock(r: BitReader, out: ByteBuf): Result Void Compre
     }
 }
 
-/// Decompress a raw RFC 1951 DEFLATE stream starting at `startOffset` within `input[..endOffset]`.
-/// Returns `(decompressedBytes, nextByteOffset)` where `nextByteOffset` is aligned to the
-/// next byte boundary immediately after the final DEFLATE block.
-pub verified def inflateAt(input: Bytes, startOffset: Int, endOffset: Int): Result (Bytes, Int) CompressError = {
+/// Decompress a raw RFC 1951 DEFLATE stream starting at `startOffset` within `input[..endOffset]`
+/// directly into `out`, returning `nextByteOffset` immediately after the final block.
+pub verified def inflateAtInto(input: Bytes, startOffset: Int, endOffset: Int, out: ByteBuf): Result Int CompressError = {
     let total = bytesLen(input);
     let s = if (startOffset < 0) 0 else startOffset;
     let e = if (endOffset > total) total else endOffset;
@@ -1362,7 +1439,6 @@ pub verified def inflateAt(input: Bytes, startOffset: Int, endOffset: Int): Resu
         Err(UnexpectedEof)
     } else {
         let r = brNew(input, s, e);
-        let out = byteBufWithCap(if (e - s > 32) (e - s) * 2 else 64);
         let finished = cellNew(false);
         let errState = cellNew(Ok(()));
         while (!cellGet(finished) && match cellGet(errState) { Ok(_) -> true, Err(_) -> false }) {
@@ -1386,7 +1462,24 @@ pub verified def inflateAt(input: Bytes, startOffset: Int, endOffset: Int): Resu
         };
         let _ = cellGet(errState)?;
         brAlignByte(r);
-        Ok((byteBufToBytes(out), cellGet(r.brPos)))
+        Ok(cellGet(r.brPos))
+    }
+}
+
+/// Decompress a raw RFC 1951 DEFLATE stream starting at `startOffset` within `input[..endOffset]`.
+/// Returns `(decompressedBytes, nextByteOffset)` where `nextByteOffset` is aligned to the
+/// next byte boundary immediately after the final DEFLATE block.
+pub verified def inflateAt(input: Bytes, startOffset: Int, endOffset: Int): Result (Bytes, Int) CompressError = {
+    let total = bytesLen(input);
+    let s = if (startOffset < 0) 0 else startOffset;
+    let e = if (endOffset > total) total else endOffset;
+    if (s > e) {
+        Err(UnexpectedEof)
+    } else {
+        let span = e - s;
+        let out = byteBufWithCap(if (span > 1073741823) 2147483647 else if (span > 32) span * 2 else 64);
+        let nextPos = inflateAtInto(input, s, e, out)?;
+        Ok((byteBufToBytes(out), nextPos))
     }
 }
 
@@ -1421,30 +1514,38 @@ verified def bwNew(cap: Int): BitWriter =
         bwBits: cellNew(0),
     }
 
-verified def bwWriteBits(w: BitWriter, val: Int, n: Int): Void =
-    if (n > 0) {
+verified def bwWriteBits(w: BitWriter, val: Int, n: Int): Bool =
+    if (n <= 0) true
+    else {
         let mask = (1 << n) - 1;
         let bc = cellGet(w.bwBits);
         cellSet(w.bwBuf, cellGet(w.bwBuf) | ((val & mask) << bc));
         cellSet(w.bwBits, bc + n);
-        while (cellGet(w.bwBits) >= 8) {
-            byteBufPush(w.bwOut, cellGet(w.bwBuf) & 255);
-            cellSet(w.bwBuf, cellGet(w.bwBuf) >>> 8);
-            cellSet(w.bwBits, cellGet(w.bwBits) - 8)
-        }
-    } else ()
+        let ok = cellNew(true);
+        while (cellGet(w.bwBits) >= 8 && cellGet(ok)) {
+            if (!byteBufTryPush(w.bwOut, cellGet(w.bwBuf) & 255)) {
+                cellSet(ok, false)
+            } else {
+                cellSet(w.bwBuf, cellGet(w.bwBuf) >>> 8);
+                cellSet(w.bwBits, cellGet(w.bwBits) - 8)
+            }
+        };
+        cellGet(ok)
+    }
 
-verified def bwAlignByte(w: BitWriter): Void =
+verified def bwAlignByte(w: BitWriter): Bool =
     if (cellGet(w.bwBits) > 0) {
-        byteBufPush(w.bwOut, cellGet(w.bwBuf) & 255);
-        cellSet(w.bwBuf, 0);
-        cellSet(w.bwBits, 0)
-    } else ()
+        if (!byteBufTryPush(w.bwOut, cellGet(w.bwBuf) & 255)) false
+        else {
+            cellSet(w.bwBuf, 0);
+            cellSet(w.bwBits, 0);
+            true
+        }
+    } else true
 
-verified def bwWriteU16LE(w: BitWriter, v: Int): Void = {
-    byteBufPush(w.bwOut, v & 255);
-    byteBufPush(w.bwOut, (v >>> 8) & 255)
-}
+verified def bwWriteU16LE(w: BitWriter, v: Int): Bool =
+    if (!byteBufTryPush(w.bwOut, v & 255)) false
+    else byteBufTryPush(w.bwOut, (v >>> 8) & 255)
 
 verified def reverseBits(code: Int, len: Int): Int = {
     let res = cellNew(0);
@@ -1765,33 +1866,42 @@ verified def distToCode(dist: Int): Int = {
 // Block Emission (Stored, Fixed Huffman, Dynamic Huffman)
 // ---------------------------------------------------------------------------
 
-verified def emitStoredBlocks(w: BitWriter, input: Bytes, startOffset: Int, len: Int, isFinal: Bool): Void =
+verified def emitStoredBlocks(w: BitWriter, input: Bytes, startOffset: Int, len: Int, isFinal: Bool): Bool =
     if (len == 0) {
-        bwWriteBits(w, if (isFinal) 1 else 0, 1);
-        bwWriteBits(w, 0, 2);
-        bwAlignByte(w);
-        bwWriteU16LE(w, 0);
-        bwWriteU16LE(w, 65535)
+        if (!bwWriteBits(w, if (isFinal) 1 else 0, 1)) false
+        else if (!bwWriteBits(w, 0, 2)) false
+        else if (!bwAlignByte(w)) false
+        else if (!bwWriteU16LE(w, 0)) false
+        else bwWriteU16LE(w, 65535)
     } else {
+        let ok = cellNew(true);
         let pos = cellNew(0);
-        while (cellGet(pos) < len) {
+        while (cellGet(pos) < len && cellGet(ok)) {
             let p = cellGet(pos);
             let rem = len - p;
             let chunk = if (rem > 65535) 65535 else rem;
             let lastChunk = (p + chunk == len);
-            bwWriteBits(w, if (isFinal && lastChunk) 1 else 0, 1);
-            bwWriteBits(w, 0, 2);
-            bwAlignByte(w);
-            bwWriteU16LE(w, chunk);
-            bwWriteU16LE(w, chunk ^ 65535);
-            let i = cellNew(0);
-            while (cellGet(i) < chunk) {
-                let idx = cellGet(i);
-                byteBufPush(w.bwOut, bytesGet(input, startOffset + p + idx));
-                cellSet(i, idx + 1)
-            };
-            cellSet(pos, p + chunk)
-        }
+            let hdrOk =
+                bwWriteBits(w, if (isFinal && lastChunk) 1 else 0, 1)
+                && bwWriteBits(w, 0, 2)
+                && bwAlignByte(w)
+                && bwWriteU16LE(w, chunk)
+                && bwWriteU16LE(w, chunk ^ 65535);
+            if (!hdrOk) {
+                cellSet(ok, false)
+            } else {
+                let i = cellNew(0);
+                while (cellGet(i) < chunk && cellGet(ok)) {
+                    let idx = cellGet(i);
+                    if (!byteBufTryPush(w.bwOut, bytesGet(input, startOffset + p + idx))) {
+                        cellSet(ok, false)
+                    } else ();
+                    cellSet(i, idx + 1)
+                };
+                cellSet(pos, p + chunk)
+            }
+        };
+        cellGet(ok)
     }
 
 // 2-level 32K paged array (64 x 512 Int chunks, each 2048 bytes <= 4088-byte GC small-object limit)
@@ -1848,41 +1958,52 @@ verified def emitTokensWithTables(
     litLens: ImmArray Int,
     distCodes: ImmArray Int,
     distLens: ImmArray Int
-): Void =
-    if (immArrayLen(litCodes) < 286 || immArrayLen(litLens) < 286 || immArrayLen(distCodes) < 30 || immArrayLen(distLens) < 30) ()
+): Bool =
+    if (immArrayLen(litCodes) < 286 || immArrayLen(litLens) < 286 || immArrayLen(distCodes) < 30 || immArrayLen(distLens) < 30) false
     else {
+        let ok = cellNew(true);
         let i = cellNew(0);
-        while (cellGet(i) < tokCount) {
+        while (cellGet(i) < tokCount && cellGet(ok)) {
             let idx = cellGet(i);
             let d = paged32kGet(tokDist, idx);
             let ll = paged32kGet(tokLitLen, idx);
             if (d == 0) {
                 if (ll >= 0 && ll < 286) {
-                    bwWriteBits(w, immArrayGet(litCodes, ll), immArrayGet(litLens, ll))
+                    if (!bwWriteBits(w, immArrayGet(litCodes, ll), immArrayGet(litLens, ll))) {
+                        cellSet(ok, false)
+                    } else ()
                 } else ()
             } else {
                 let lcode = lengthToCode(ll);
                 let li = lcode - 257;
                 if (lcode >= 257 && lcode < 286) {
-                    bwWriteBits(w, immArrayGet(litCodes, lcode), immArrayGet(litLens, lcode))
+                    if (!bwWriteBits(w, immArrayGet(litCodes, lcode), immArrayGet(litLens, lcode))) {
+                        cellSet(ok, false)
+                    } else ()
                 } else ();
                 let lextra = immArrGetOr(lenExtraTable, li, 0);
-                if (lextra > 0) {
-                    bwWriteBits(w, ll - immArrGetOr(lenBaseTable, li, 0), lextra)
+                if (lextra > 0 && cellGet(ok)) {
+                    if (!bwWriteBits(w, ll - immArrGetOr(lenBaseTable, li, 0), lextra)) {
+                        cellSet(ok, false)
+                    } else ()
                 } else ();
                 let dcode = distToCode(d);
-                if (dcode >= 0 && dcode < 30) {
-                    bwWriteBits(w, immArrayGet(distCodes, dcode), immArrayGet(distLens, dcode))
+                if (dcode >= 0 && dcode < 30 && cellGet(ok)) {
+                    if (!bwWriteBits(w, immArrayGet(distCodes, dcode), immArrayGet(distLens, dcode))) {
+                        cellSet(ok, false)
+                    } else ()
                 } else ();
                 let dextra = immArrGetOr(distExtraTable, dcode, 0);
-                if (dextra > 0) {
-                    bwWriteBits(w, d - immArrGetOr(distBaseTable, dcode, 0), dextra)
+                if (dextra > 0 && cellGet(ok)) {
+                    if (!bwWriteBits(w, d - immArrGetOr(distBaseTable, dcode, 0), dextra)) {
+                        cellSet(ok, false)
+                    } else ()
                 } else ()
             };
             cellSet(i, idx + 1)
         };
         // Emit End-Of-Block (256)
-        bwWriteBits(w, immArrayGet(litCodes, 256), immArrayGet(litLens, 256))
+        if (cellGet(ok)) bwWriteBits(w, immArrayGet(litCodes, 256), immArrayGet(litLens, 256)) else false
     }
 
 verified def computeFixedBlockBits(litFreqs: MutArray Int, distFreqs: MutArray Int): Int
@@ -2059,7 +2180,7 @@ verified def flushBlock(
     tokCount: Int,
     useDynamic: Bool,
     isFinal: Bool
-): Void = {
+): Bool = {
     let litFreqs = arrayNew(286, 0);
     let distFreqs = arrayNew(30, 0);
     arraySet(litFreqs, 256, 1); // EOB
@@ -2093,9 +2214,9 @@ verified def flushBlock(
         if (blockByteLen <= 65535 && storedBits < fixedBits) {
             emitStoredBlocks(w, input, blockStart, blockByteLen, isFinal)
         } else {
-            bwWriteBits(w, if (isFinal) 1 else 0, 1);
-            bwWriteBits(w, 1, 2);
-            emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
+            if (!bwWriteBits(w, if (isFinal) 1 else 0, 1)) false
+            else if (!bwWriteBits(w, 1, 2)) false
+            else emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
         }
     } else {
         let litLens = arrayNew(286, 0);
@@ -2159,9 +2280,9 @@ verified def flushBlock(
             if (blockByteLen <= 65535 && storedBits < fixedBits) {
                 emitStoredBlocks(w, input, blockStart, blockByteLen, isFinal)
             } else {
-                bwWriteBits(w, if (isFinal) 1 else 0, 1);
-                bwWriteBits(w, 1, 2);
-                emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
+                if (!bwWriteBits(w, if (isFinal) 1 else 0, 1)) false
+                else if (!bwWriteBits(w, 1, 2)) false
+                else emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
             }
         } else {
             let hclen = cellNew(19);
@@ -2216,9 +2337,9 @@ verified def flushBlock(
             if (blockByteLen <= 65535 && storedBits <= fixedBits && storedBits <= db) {
                 emitStoredBlocks(w, input, blockStart, blockByteLen, isFinal)
             } else if (fixedBits <= db) {
-                bwWriteBits(w, if (isFinal) 1 else 0, 1);
-                bwWriteBits(w, 1, 2);
-                emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
+                if (!bwWriteBits(w, if (isFinal) 1 else 0, 1)) false
+                else if (!bwWriteBits(w, 1, 2)) false
+                else emitTokensWithTables(w, tokLitLen, tokDist, tokCount, fixedLitLenCodes, fixedLitLenLens, fixedDistCodes, fixedDistLens)
             } else {
                 let clLensImm = arrayFreeze(clLens);
                 let litLensImm = arrayFreeze(litLens);
@@ -2227,37 +2348,46 @@ verified def flushBlock(
                 let litCodes = assignCanonicalCodes(litLensImm, 286);
                 let distCodes = assignCanonicalCodes(distLensImm, 30);
 
-                bwWriteBits(w, if (isFinal) 1 else 0, 1);
-                bwWriteBits(w, 2, 2);
-                bwWriteBits(w, hl - 257, 5);
-                bwWriteBits(w, hd - 1, 5);
-                bwWriteBits(w, hc - 4, 4);
-                let hi = cellNew(0);
-                while (cellGet(hi) < hc)
-                    invariant cellGet(hi) >= 0 && cellGet(hi) <= hc
-                {
-                    let idx = cellGet(hi);
-                    let clSym = immArrGetOr(clOrderTable, idx, 0);
-                    bwWriteBits(w, immArrGetOr(clLensImm, clSym, 0), 3);
-                    cellSet(hi, idx + 1)
-                };
-                let rj = cellNew(0);
-                while (cellGet(rj) < rleLen)
-                    invariant cellGet(rj) >= 0 && cellGet(rj) <= rleLen
-                {
-                    let idx = cellGet(rj);
-                    let s = arrayGet(rleSyms, idx);
-                    bwWriteBits(w, immArrGetOr(clCodes, s, 0), immArrGetOr(clLensImm, s, 0));
-                    if (s == 16) {
-                        bwWriteBits(w, arrayGet(rleExtra, idx), 2)
-                    } else if (s == 17) {
-                        bwWriteBits(w, arrayGet(rleExtra, idx), 3)
-                    } else if (s == 18) {
-                        bwWriteBits(w, arrayGet(rleExtra, idx), 7)
-                    } else ();
-                    cellSet(rj, idx + 1)
-                };
-                emitTokensWithTables(w, tokLitLen, tokDist, tokCount, litCodes, litLensImm, distCodes, distLensImm)
+                let dynHdrOk =
+                    bwWriteBits(w, if (isFinal) 1 else 0, 1)
+                    && bwWriteBits(w, 2, 2)
+                    && bwWriteBits(w, hl - 257, 5)
+                    && bwWriteBits(w, hd - 1, 5)
+                    && bwWriteBits(w, hc - 4, 4);
+                if (!dynHdrOk) false
+                else {
+                    let ok = cellNew(true);
+                    let hi = cellNew(0);
+                    while (cellGet(hi) < hc && cellGet(ok))
+                        invariant cellGet(hi) >= 0 && cellGet(hi) <= hc
+                    {
+                        let idx = cellGet(hi);
+                        let clSym = immArrGetOr(clOrderTable, idx, 0);
+                        if (!bwWriteBits(w, immArrGetOr(clLensImm, clSym, 0), 3)) {
+                            cellSet(ok, false)
+                        } else ();
+                        cellSet(hi, idx + 1)
+                    };
+                    let rj = cellNew(0);
+                    while (cellGet(rj) < rleLen && cellGet(ok))
+                        invariant cellGet(rj) >= 0 && cellGet(rj) <= rleLen
+                    {
+                        let idx = cellGet(rj);
+                        let s = arrayGet(rleSyms, idx);
+                        if (!bwWriteBits(w, immArrGetOr(clCodes, s, 0), immArrGetOr(clLensImm, s, 0))) {
+                            cellSet(ok, false)
+                        } else if (s == 16) {
+                            if (!bwWriteBits(w, arrayGet(rleExtra, idx), 2)) cellSet(ok, false) else ()
+                        } else if (s == 17) {
+                            if (!bwWriteBits(w, arrayGet(rleExtra, idx), 3)) cellSet(ok, false) else ()
+                        } else if (s == 18) {
+                            if (!bwWriteBits(w, arrayGet(rleExtra, idx), 7)) cellSet(ok, false) else ()
+                        } else ();
+                        cellSet(rj, idx + 1)
+                    };
+                    if (!cellGet(ok)) false
+                    else emitTokensWithTables(w, tokLitLen, tokDist, tokCount, litCodes, litLensImm, distCodes, distLensImm)
+                }
             }
         }
     }
@@ -2358,9 +2488,11 @@ pub verified def deflateLevel(input: Bytes, level: Int): Result Bytes CompressEr
         let n = bytesLen(input);
         let w = bwNew(if (n < 64) 64 else n / 2 + 64);
         if (level == 0 || n == 0) {
-            emitStoredBlocks(w, input, 0, n, true);
-            bwAlignByte(w);
-            Ok(byteBufToBytes(w.bwOut))
+            if (!emitStoredBlocks(w, input, 0, n, true) || !bwAlignByte(w)) {
+                Err(SizeMismatch(2147483647, -1))
+            } else {
+                Ok(byteBufToBytes(w.bwOut))
+            }
         } else {
             let maxChain = levelMaxChain(level);
             let niceLen = levelNiceLen(level);
@@ -2375,8 +2507,9 @@ pub verified def deflateLevel(input: Bytes, level: Int): Result Bytes CompressEr
             let tokCount = cellNew(0);
             let blockStart = cellNew(0);
 
+            let writeErr = cellNew(false);
             let pos = cellNew(0);
-            while (cellGet(pos) < n) {
+            while (cellGet(pos) < n && !cellGet(writeErr)) {
                 let p = cellGet(pos);
                 let (ml, md) =
                     if (p + 2 < n) {
@@ -2424,24 +2557,32 @@ pub verified def deflateLevel(input: Bytes, level: Int): Result Bytes CompressEr
                 if (cellGet(tokCount) >= maxToks) {
                     let curPos = cellGet(pos);
                     let isFin = (curPos >= n);
-                    flushBlock(
+                    let ok = flushBlock(
                         w, input, cellGet(blockStart), curPos - cellGet(blockStart),
                         tokLitLen, tokDist, cellGet(tokCount), useDynamic, isFin
                     );
-                    cellSet(tokCount, 0);
-                    cellSet(blockStart, curPos)
+                    if (!ok) {
+                        cellSet(writeErr, true)
+                    } else {
+                        cellSet(tokCount, 0);
+                        cellSet(blockStart, curPos)
+                    }
                 } else ()
             };
 
-            if (cellGet(tokCount) > 0) {
-                flushBlock(
+            if (!cellGet(writeErr) && cellGet(tokCount) > 0) {
+                let ok = flushBlock(
                     w, input, cellGet(blockStart), n - cellGet(blockStart),
                     tokLitLen, tokDist, cellGet(tokCount), useDynamic, true
-                )
+                );
+                if (!ok) cellSet(writeErr, true) else ()
             } else ();
 
-            bwAlignByte(w);
-            Ok(byteBufToBytes(w.bwOut))
+            if (cellGet(writeErr) || !bwAlignByte(w)) {
+                Err(SizeMismatch(2147483647, -1))
+            } else {
+                Ok(byteBufToBytes(w.bwOut))
+            }
         }
     }
 
@@ -2480,12 +2621,18 @@ pub verified def zlibCompressLevel(input: Bytes, level: Int): Result Bytes Compr
     let rem = (cmf * 256 + flgBase) % 31;
     let fcheck = if (rem == 0) 0 else 31 - rem;
     let flg = flgBase | fcheck;
-    let out = byteBufWithCap(2 + bytesLen(deflated) + 4);
-    byteBufPush(out, cmf);
-    byteBufPush(out, flg);
-    byteBufPushBytes(out, deflated);
-    byteBufPushU32BE(out, adler32(input));
-    Ok(byteBufToBytes(out))
+    let defLen = bytesLen(deflated);
+    if (defLen > 2147483641) {
+        Err(SizeMismatch(2147483647, -1))
+    } else {
+        let out = byteBufWithCap(2 + defLen + 4);
+        let ok =
+            byteBufTryPush(out, cmf)
+            && byteBufTryPush(out, flg)
+            && byteBufTryPushBytes(out, deflated)
+            && byteBufTryPushU32BE(out, adler32(input));
+        if (!ok) Err(SizeMismatch(2147483647, -1)) else Ok(byteBufToBytes(out))
+    }
 }
 
 /// Compress `input` into an RFC 1950 zlib stream using default level `6`.
@@ -2577,19 +2724,25 @@ verified def gzipXfl(level: Int): Int =
 /// Compress `input` into an RFC 1952 gzip stream at compression `level` (`0..9`).
 pub verified def gzipCompressLevel(input: Bytes, level: Int): Result Bytes CompressError = {
     let deflated = deflateLevel(input, level)?;
-    let out = byteBufWithCap(10 + bytesLen(deflated) + 8);
-    // 10-byte RFC 1952 header
-    byteBufPush(out, 31); // ID1 = 0x1F
-    byteBufPush(out, 139); // ID2 = 0x8B
-    byteBufPush(out, 8); // CM = 8 (DEFLATE)
-    byteBufPush(out, 0); // FLG = 0
-    byteBufPushU32LE(out, 0); // MTIME = 0
-    byteBufPush(out, gzipXfl(level)); // XFL
-    byteBufPush(out, 255); // OS = 255 (unknown)
-    byteBufPushBytes(out, deflated);
-    byteBufPushU32LE(out, crc32(input));
-    byteBufPushU32LE(out, bytesLen(input));
-    Ok(byteBufToBytes(out))
+    let defLen = bytesLen(deflated);
+    if (defLen > 2147483629) {
+        Err(SizeMismatch(2147483647, -1))
+    } else {
+        let out = byteBufWithCap(10 + defLen + 8);
+        // 10-byte RFC 1952 header
+        let ok =
+            byteBufTryPush(out, 31) // ID1 = 0x1F
+            && byteBufTryPush(out, 139) // ID2 = 0x8B
+            && byteBufTryPush(out, 8) // CM = 8 (DEFLATE)
+            && byteBufTryPush(out, 0) // FLG = 0
+            && byteBufTryPushU32LE(out, 0) // MTIME = 0
+            && byteBufTryPush(out, gzipXfl(level)) // XFL
+            && byteBufTryPush(out, 255) // OS = 255 (unknown)
+            && byteBufTryPushBytes(out, deflated)
+            && byteBufTryPushU32LE(out, crc32(input))
+            && byteBufTryPushU32LE(out, bytesLen(input));
+        if (!ok) Err(SizeMismatch(2147483647, -1)) else Ok(byteBufToBytes(out))
+    }
 }
 
 /// Compress `input` into an RFC 1952 gzip stream using default level `6`.
@@ -2716,21 +2869,29 @@ pub verified def gzipDecompress(input: Bytes): Result Bytes CompressError = {
         if (nextPos == n) {
             Ok(firstOut)
         } else {
-            let acc = byteBufWithCap(bytesLen(firstOut) * 2);
-            byteBufPushBytes(acc, firstOut);
-            let pos = cellNew(nextPos);
-            let errState = cellNew(Ok(()));
-            while (cellGet(pos) < n && match cellGet(errState) { Ok(_) -> true, Err(_) -> false }) {
-                match decompressGzipMember(input, cellGet(pos), n) {
-                    Err(e) -> cellSet(errState, Err(e)),
-                    Ok((memberOut, np)) -> {
-                        byteBufPushBytes(acc, memberOut);
-                        cellSet(pos, np)
-                    },
-                }
-            };
-            let _ = cellGet(errState)?;
-            Ok(byteBufToBytes(acc))
+            let fLen = bytesLen(firstOut);
+            let initCap = if (fLen > 1073741823) 2147483647 else fLen * 2;
+            let acc = byteBufWithCap(initCap);
+            if (!byteBufTryPushBytes(acc, firstOut)) {
+                Err(SizeMismatch(2147483647, -1))
+            } else {
+                let pos = cellNew(nextPos);
+                let errState = cellNew(Ok(()));
+                while (cellGet(pos) < n && match cellGet(errState) { Ok(_) -> true, Err(_) -> false }) {
+                    match decompressGzipMember(input, cellGet(pos), n) {
+                        Err(e) -> cellSet(errState, Err(e)),
+                        Ok((memberOut, np)) -> {
+                            if (!byteBufTryPushBytes(acc, memberOut)) {
+                                cellSet(errState, Err(SizeMismatch(2147483647, -1)))
+                            } else {
+                                cellSet(pos, np)
+                            }
+                        },
+                    }
+                };
+                let _ = cellGet(errState)?;
+                Ok(byteBufToBytes(acc))
+            }
         }
     }
 }
