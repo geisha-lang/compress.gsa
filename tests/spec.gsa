@@ -3,17 +3,17 @@
 use std.result.{Result, Ok, Err}
 use std.str.{intToStr}
 use compress.{
-    Bytes, CompressError,
+    Bytes, MkBytes, ByteBuf, MkByteBuf, CompressError,
     UnexpectedEof, InvalidBlockType, StoredLengthMismatch, InvalidHuffmanTable,
     InvalidSymbol, DistanceOutOfBounds, InvalidZlibHeader, InvalidGzipHeader, ChecksumMismatch,
     SizeMismatch, InvalidCompressionLevel, TrailingData,
     compressErrorToString,
     bytesEmpty, bytesRepeat, bytesLen, bytesGet, bytesSlice, bytesEq, bytesConcat,
     bytesFromString, bytesToString, bytesFromList, bytesToList, bytesToHex, bytesFromHex,
-    byteBufNew, byteBufWithCap, byteBufPush, byteBufPushBytes, byteBufToBytes,
+    byteBufNew, byteBufWithCap, byteBufLen, byteBufGet, byteBufPush, byteBufPushU16LE, byteBufPushU32LE, byteBufPushU32BE, byteBufPushBytes, byteBufToBytes,
     crc32, crc32Update, crc32String, crc32List,
     adler32, adler32Update, adler32String, adler32List, u32ToHex,
-    deflate, deflateLevel, deflateList, inflate, inflateList,
+    deflate, deflateLevel, deflateList, inflate, inflateAtInto, inflateList,
     zlibCompress, zlibCompressLevel, zlibCompressList, zlibDecompress, zlibDecompressList,
     gzipCompress, gzipCompressLevel, gzipCompressList, gzipDecompress, gzipDecompressList,
 }
@@ -458,12 +458,123 @@ def testBoundaryAndMalformedInputs(): Void = {
     check("gzip all truncated prefixes return Err", cellGet(allGzipTruncErr))
 }
 
+def testContractAndBoundsRegressions(): Void = {
+    // Out-of-bounds Bytes & ByteBuf reads return 0 safely without panicking
+    let sample = bytesFromList([10, 200, 30]);
+    check("bytesGet negative -> 0", bytesGet(sample, -1) == 0);
+    check("bytesGet past-end -> 0", bytesGet(sample, 3) == 0);
+    check("bytesSlice clamped OOB -> empty", bytesLen(bytesSlice(sample, 10, 5)) == 0);
+    let bb = byteBufNew();
+    byteBufPushBytes(bb, sample);
+    check("byteBufGet negative -> 0", byteBufGet(bb, -1) == 0);
+    check("byteBufGet past-end -> 0", byteBufGet(bb, 3) == 0);
+
+    // Dynamic Huffman corrupt symbol / repeat overflow / incomplete tree contracts
+    // Incomplete code-length Huffman tree -> Err(InvalidHuffmanTable("incomplete Huffman tree"))
+    match inflate(bytesFromList([5, 0, 0, 16, 0])) {
+        Err(InvalidHuffmanTable(msg)) -> check("corrupt dynamic incomplete Huffman tree rejected", msg == "incomplete Huffman tree"),
+        Err(e) -> check("corrupt dynamic incomplete Huffman tree rejected: " + compressErrorToString(e), false),
+        Ok(_) -> check("corrupt dynamic incomplete Huffman tree rejected", false),
+    };
+    // Code-length repeat 16 at index 0 (no previous length) -> Err(InvalidHuffmanTable("repeat code 16 with no previous length"))
+    match inflate(bytesFromList([5, 0, 2, 36])) {
+        Err(InvalidHuffmanTable(msg)) -> check("corrupt dynamic repeat-16 at idx 0 rejected", msg == "repeat code 16 with no previous length"),
+        Err(e) -> check("corrupt dynamic repeat-16 at idx 0 rejected: " + compressErrorToString(e), false),
+        Ok(_) -> check("corrupt dynamic repeat-16 at idx 0 rejected", false),
+    };
+
+    // ByteBuf INT_MAX overflow resistance: byteBufPush / U16LE / U32LE / U32BE / PushBytes never wrap lenCell negative
+    let maxBuf = MkByteBuf(cellNew(arrayNew(1, 0)), cellNew(2147483647), cellNew(1));
+    byteBufPush(maxBuf, 65);
+    byteBufPushU16LE(maxBuf, 1234);
+    byteBufPushU32LE(maxBuf, 123456);
+    byteBufPushU32BE(maxBuf, 123456);
+    byteBufPushBytes(maxBuf, bytesFromList([1, 2, 3]));
+    check("ByteBuf push at INT_MAX does not overflow", byteBufLen(maxBuf) == 2147483647);
+
+    // inflateStoredBlock / inflateHuffmanBlock capacity limit failure returns Err(SizeMismatch(2147483647, -1))
+    let storedStream = bytesFromList([1, 1, 0, 254, 255, 65]);
+    match inflateAtInto(storedStream, 0, bytesLen(storedStream), maxBuf) {
+        Err(SizeMismatch(expLen, gotLen)) -> check("inflateStoredBlock capacity limit returns Err", expLen == 2147483647 && gotLen == -1 && byteBufLen(maxBuf) == 2147483647),
+        Err(e) -> check("inflateStoredBlock capacity limit returns Err: " + compressErrorToString(e), false),
+        Ok(_) -> check("inflateStoredBlock capacity limit returns Err", false),
+    };
+    match deflateLevel(bytesFromString("hello"), 1) {
+        Err(e) -> check("deflateLevel L1 prep failed: " + compressErrorToString(e), false),
+        Ok(huffStream) -> match inflateAtInto(huffStream, 0, bytesLen(huffStream), maxBuf) {
+            Err(SizeMismatch(expLen, gotLen)) -> check("inflateHuffmanBlock capacity limit returns Err", expLen == 2147483647 && gotLen == -1 && byteBufLen(maxBuf) == 2147483647),
+            Err(e) -> check("inflateHuffmanBlock capacity limit returns Err: " + compressErrorToString(e), false),
+            Ok(_) -> check("inflateHuffmanBlock capacity limit returns Err", false),
+        },
+    };
+
+    // Manually constructed MkBytes(arr, n) clamps effective length uniformly across all Bytes operations
+    let rawOneArr = arrayFreeze(arrayNew(1, 65));
+    let overLenBytes = MkBytes(rawOneArr, 5);
+    let exactOneBytes = MkBytes(rawOneArr, 1);
+    let negLenBytes = MkBytes(rawOneArr, -3);
+    check("MkBytes over-length clamped to backing len", bytesLen(overLenBytes) == 1);
+    check("MkBytes negative length clamped to 0", bytesLen(negLenBytes) == 0);
+    check("MkBytes over-length bytesGet past backing returns 0", bytesGet(overLenBytes, 1) == 0 && bytesGet(overLenBytes, 0) == 65);
+    check("MkBytes effective-len equality", bytesEq(overLenBytes, exactOneBytes));
+    check("MkBytes effective-len crc32 matches", crc32(overLenBytes) == crc32(exactOneBytes));
+    check("MkBytes effective-len adler32 matches", adler32(overLenBytes) == adler32(exactOneBytes));
+
+    // inflateAtInto streamBase isolation on non-empty out ByteBuf (RFC 1951 §3.2.3)
+    // (a) Legal LZ77 back-reference within appended stream preserves prefix + decompressed payload
+    let repPayload = bytesFromString("ABCDABCDABCDABCD");
+    match deflateLevel(repPayload, 6) {
+        Err(e) -> check("deflateLevel repPayload prep failed: " + compressErrorToString(e), false),
+        Ok(repStream) -> {
+            let prefBuf = byteBufNew();
+            byteBufPushBytes(prefBuf, bytesFromString("PREFIX:"));
+            match inflateAtInto(repStream, 0, bytesLen(repStream), prefBuf) {
+                Err(e) -> check("inflateAtInto append with prefix failed: " + compressErrorToString(e), false),
+                Ok(_) -> checkBytesEq("inflateAtInto append preserves prefix + LZ77 payload", byteBufToBytes(prefBuf), bytesFromString("PREFIX:ABCDABCDABCDABCD")),
+            }
+        },
+    };
+    // (b1) First-symbol distance back-reference on prefixed out -> Err(DistanceOutOfBounds(1, 0))
+    let badDist0Buf = byteBufNew();
+    byteBufPushBytes(badDist0Buf, bytesRepeat(88, 10));
+    let badDist0Stream = bytesFromList([3, 2, 0]);
+    match inflateAtInto(badDist0Stream, 0, bytesLen(badDist0Stream), badDist0Buf) {
+        Err(DistanceOutOfBounds(d, w)) -> check("inflateAtInto rejects back-ref at stream start", d == 1 && w == 0),
+        Err(e) -> check("inflateAtInto rejects back-ref at stream start: " + compressErrorToString(e), false),
+        Ok(_) -> check("inflateAtInto rejects back-ref at stream start", false),
+    };
+    // (b2) Back-reference crossing streamBase after 1 literal ('A') when prefix has 10 bytes -> Err(DistanceOutOfBounds(2, 1))
+    let badDistCrossBuf = byteBufNew();
+    byteBufPushBytes(badDistCrossBuf, bytesRepeat(88, 10));
+    let badDistCrossStream = bytesFromList([115, 4, 66, 0]);
+    match inflateAtInto(badDistCrossStream, 0, bytesLen(badDistCrossStream), badDistCrossBuf) {
+        Err(DistanceOutOfBounds(d, w)) -> check("inflateAtInto rejects back-ref crossing streamBase", d == 2 && w == 1),
+        Err(e) -> check("inflateAtInto rejects back-ref crossing streamBase: " + compressErrorToString(e), false),
+        Ok(_) -> check("inflateAtInto rejects back-ref crossing streamBase", false),
+    };
+    // Roundtrip all compression levels 0..9 on repetitive + binary payloads
+    let mixed = bytesConcat(makeRepetitiveText(12), makePrngBytes(256, 777));
+    let lvl = cellNew(0);
+    while (cellGet(lvl) <= 9) {
+        let l = cellGet(lvl);
+        match zlibCompressLevel(mixed, l) {
+            Err(e) -> check("zlib L" + intToStr(l) + ": " + compressErrorToString(e), false),
+            Ok(z) -> match zlibDecompress(z) {
+                Err(e) -> check("zlib dec L" + intToStr(l) + ": " + compressErrorToString(e), false),
+                Ok(out) -> checkBytesEq("zlib roundtrip L" + intToStr(l), out, mixed),
+            },
+        };
+        cellSet(lvl, l + 1)
+    }
+}
+
 def main(): Void = {
     testChecksums();
     testCoreRoundtrips();
     testKnownExternalVectors();
     testGzipOptionalHeadersAndMultiMember();
     testBoundaryAndMalformedInputs();
+    testContractAndBoundsRegressions();
     let f = cellGet(failures);
     let p = cellGet(passed);
     printLn("compress spec: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
