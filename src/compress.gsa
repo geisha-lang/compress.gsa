@@ -657,21 +657,21 @@ pub verified def byteBufToBytes(b: ByteBuf): Bytes = match b {
 
 /// Table-driven IEEE 802.3 CRC-32 (RFC 1952) and chunked Adler-32 (RFC 1950) checksums.
 
-// IEEE 802.3 reflected CRC-32 polynomial 0xEDB88320 as signed 32-bit Int.
-def crc32Poly: Int = -306674912
+// IEEE 802.3 reflected CRC-32 polynomial 0xEDB88320 as signed 32-bit Int32.
+def crc32Poly: Int32 = -306674912i32
 
-verified def buildCrc32Table(): ImmArray Int = {
-    let tbl = arrayNew(256, 0);
+verified def buildCrc32Table(): ImmArray Int32 = {
+    let tbl = arrayNew(256, 0i32);
     let i = cellNew(0);
     while (cellGet(i) < 256)
         invariant cellGet(i) >= 0 && cellGet(i) <= 256
     {
         let idx = cellGet(i);
-        let c = cellNew(idx);
+        let c = cellNew(intToI32(idx));
         let k = cellNew(0);
         while (cellGet(k) < 8) {
             let cur = cellGet(c);
-            if ((cur & 1) != 0) {
+            if ((cur & 1i32) != 0i32) {
                 cellSet(c, crc32Poly ^ (cur >>> 1))
             } else {
                 cellSet(c, cur >>> 1)
@@ -684,7 +684,7 @@ verified def buildCrc32Table(): ImmArray Int = {
     arrayFreeze(tbl)
 }
 
-def crc32Table: ImmArray Int = buildCrc32Table()
+def crc32Table: ImmArray Int32 = buildCrc32Table()
 
 verified def crc32UpdateSliceArr(
     crc: Int,
@@ -692,7 +692,7 @@ verified def crc32UpdateSliceArr(
     srcLen: Int,
     offset: Int,
     len: Int,
-    tbl: ImmArray Int
+    tbl: ImmArray Int32
 ): Int = {
     if (immArrayLen(tbl) < 256) crc
     else {
@@ -700,19 +700,19 @@ verified def crc32UpdateSliceArr(
         let start = if (offset < 0) 0 else if (offset > total) total else offset;
         let avail = total - start;
         let count = if (len < 0) 0 else if (len > avail) avail else len;
-        let c = cellNew(crc ^ (-1));
+        let c = cellNew(intToI32(crc) ^ (-1i32));
         let i = cellNew(0);
         while (cellGet(i) < count)
             invariant cellGet(i) >= 0 && cellGet(i) <= count
         {
             let idx = cellGet(i);
-            let b = immArrayGet(srcArr, start + idx) & 255;
+            let b = intToI32(immArrayGet(srcArr, start + idx) & 255);
             let cur = cellGet(c);
-            let entry = immArrayGet(tbl, (cur ^ b) & 255);
+            let entry = immArrayGet(tbl, i32ToInt((cur ^ b) & 255i32));
             cellSet(c, entry ^ (cur >>> 8));
             cellSet(i, idx + 1)
         };
-        cellGet(c) ^ (-1)
+        i32ToInt(cellGet(c) ^ (-1i32)) & i64ToInt(4294967295i64)
     }
 }
 
@@ -2849,7 +2849,7 @@ verified def decompressGzipMember(input: Bytes, memberStart: Int, totalLen: Int)
                 let expectedCrc = readU32LE(input, endPos);
                 let expectedSize = readU32LE(input, endPos + 4);
                 let actualCrc = crc32(out);
-                let actualSize = bytesLen(out);
+                let actualSize = bytesLen(out) & i64ToInt(4294967295i64);
                 if (expectedCrc != actualCrc) {
                     Err(ChecksumMismatch(expectedCrc, actualCrc))
                 } else if (expectedSize != actualSize) {
