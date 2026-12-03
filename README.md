@@ -1,6 +1,6 @@
-# compress.gsa (`geisha-lang/compress.gsa`)
+# compress.sdr (`sidra-lang/compress.sdr`)
 
-Pure-Geisha **DEFLATE (RFC 1951)**, **zlib (RFC 1950)**, **gzip (RFC 1952)**, **CRC-32**, and **Adler-32** compression and decompression library, portable across `native` (Linux / macOS / Windows), `wasm32`, and `js` with zero C FFI dependencies.
+Pure-Sidra **DEFLATE (RFC 1951)**, **zlib (RFC 1950)**, **gzip (RFC 1952)**, **CRC-32**, and **Adler-32** compression and decompression library, portable across `native` (Linux / macOS / Windows), `wasm32`, and `js` with zero C FFI dependencies.
 
 ## Features
 
@@ -17,14 +17,14 @@ Pure-Geisha **DEFLATE (RFC 1951)**, **zlib (RFC 1950)**, **gzip (RFC 1952)**, **
 
 ## Usage
 
-Add to your `geisha.toml`:
+Add to your `sidra.toml`:
 
 ```toml
 [deps]
-compress = { git = "github.com/geisha-lang/compress.gsa", version = "0.1.0" }
+compress = { git = "github.com/sidra-lang/compress.sdr", version = "0.1.0" }
 ```
 
-```geisha
+```sidra
 use std.result.{Ok, Err}
 use compress.{
     bytesFromString, bytesToString,
@@ -38,7 +38,7 @@ def main(): Void = {
     printLn("CRC32:   " + u32ToHex(crc32String("123456789")));
     printLn("Adler32: " + u32ToHex(adler32String("Wikipedia")));
 
-    let raw = bytesFromString("Hello, Geisha compress.gsa!");
+    let raw = bytesFromString("Hello, Sidra compress.sdr!");
     let z = zlibCompress(raw);
     match zlibDecompress(z) {
         Ok(out) -> printLn("zlib: " + bytesToString(out)),
@@ -58,9 +58,9 @@ def main(): Void = {
 ## Development
 
 ```sh
-geisha check
-geisha doc compress
-geisha test
+sidra check
+sidra doc compress
+sidra test
 ```
 
-The test suite includes both a portable pure-Geisha unit test suite (`tests/spec.gsa`, verified on `native`, `js`, and `wasm32`) and a live cross-implementation interoperability suite (`tests/interop.gsa`) against Python 3's standard `zlib` and `gzip` modules.
+The test suite includes both a portable pure-Sidra unit test suite (`tests/spec.sdr`, verified on `native`, `js`, and `wasm32`) and a live cross-implementation interoperability suite (`tests/interop.sdr`) against Python 3's standard `zlib` and `gzip` modules.

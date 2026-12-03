@@ -1,7 +1,7 @@
 // Cross-implementation interoperability tests against system `python3` (`zlib` & `gzip`).
 // Verifies:
-// - Geisha compress -> Python decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
-// - Python compress -> Geisha decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
+// - Sidra compress -> Python decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
+// - Python compress -> Sidra decompress (raw DEFLATE, zlib, gzip; levels 0, 1, 6, 9)
 // - Exact CRC32 & Adler32 agreement with Python `zlib.crc32` / `zlib.adler32`
 // - Empty, repetitive, all-256-byte binary, random binary, multi-block >100KB, gzip FNAME/multi-member, and corrupted inputs.
 
@@ -109,7 +109,7 @@ def makePrngBytes(count: Int, seed: Int): Bytes = {
 }
 
 def makeRepetitiveBytes(repeats: Int): Bytes = {
-    let phrase = bytesFromString("Geisha pure deflate/zlib/gzip interop test 0123456789 ABCDEF! \n");
+    let phrase = bytesFromString("Sidra pure deflate/zlib/gzip interop test 0123456789 ABCDEF! \n");
     let b = byteBufWithCap(bytesLen(phrase) * repeats);
     let i = cellNew(0);
     while (cellGet(i) < repeats) {
@@ -156,7 +156,7 @@ def verifyPayloadInterop(name: String, payload: Bytes, levels: List Int): Void =
         Ok(pySum) -> checkStrEq("checksum " + name, expectedChecksums, pySum),
     };
 
-    // 2. For each level, test Geisha->Python and Python->Geisha for deflate, zlib, gzip
+    // 2. For each level, test Sidra->Python and Python->Sidra for deflate, zlib, gzip
     let cur = cellNew(levels);
     while (match cellGet(cur) { Nil -> false, _ -> true }) {
         match cellGet(cur) {
@@ -164,65 +164,65 @@ def verifyPayloadInterop(name: String, payload: Bytes, levels: List Int): Void =
                 let tag = name + "@L" + intToStr(lvl);
                 let lvlStr = intToStr(lvl);
 
-                // Geisha deflate -> Python inflate
+                // Sidra deflate -> Python inflate
                 match deflateLevel(payload, lvl) {
-                    Err(e) -> check("gsa deflate " + tag + ": " + compressErrorToString(e), false),
+                    Err(e) -> check("sdr deflate " + tag + ": " + compressErrorToString(e), false),
                     Ok(d) -> match runPython(pyDecompressScript, "deflate", bytesToHex(d), "") {
-                        Err(e) -> check("py inflate(gsa) " + tag + ": " + e, false),
-                        Ok(outHex) -> checkStrEq("gsa->py deflate " + tag, outHex, payloadHex),
+                        Err(e) -> check("py inflate(sdr) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("sdr->py deflate " + tag, outHex, payloadHex),
                     },
                 };
 
-                // Geisha zlib -> Python zlib
+                // Sidra zlib -> Python zlib
                 match zlibCompressLevel(payload, lvl) {
-                    Err(e) -> check("gsa zlib " + tag + ": " + compressErrorToString(e), false),
+                    Err(e) -> check("sdr zlib " + tag + ": " + compressErrorToString(e), false),
                     Ok(z) -> match runPython(pyDecompressScript, "zlib", bytesToHex(z), "") {
-                        Err(e) -> check("py zlib(gsa) " + tag + ": " + e, false),
-                        Ok(outHex) -> checkStrEq("gsa->py zlib " + tag, outHex, payloadHex),
+                        Err(e) -> check("py zlib(sdr) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("sdr->py zlib " + tag, outHex, payloadHex),
                     },
                 };
 
-                // Geisha gzip -> Python gzip
+                // Sidra gzip -> Python gzip
                 match gzipCompressLevel(payload, lvl) {
-                    Err(e) -> check("gsa gzip " + tag + ": " + compressErrorToString(e), false),
+                    Err(e) -> check("sdr gzip " + tag + ": " + compressErrorToString(e), false),
                     Ok(g) -> match runPython(pyDecompressScript, "gzip", bytesToHex(g), "") {
-                        Err(e) -> check("py gzip(gsa) " + tag + ": " + e, false),
-                        Ok(outHex) -> checkStrEq("gsa->py gzip " + tag, outHex, payloadHex),
+                        Err(e) -> check("py gzip(sdr) " + tag + ": " + e, false),
+                        Ok(outHex) -> checkStrEq("sdr->py gzip " + tag, outHex, payloadHex),
                     },
                 };
 
-                // Python deflate -> Geisha inflate
+                // Python deflate -> Sidra inflate
                 match runPython(pyCompressScript, "deflate", lvlStr, payloadHex) {
                     Err(e) -> check("py deflate " + tag + ": " + e, false),
                     Ok(pyHex) -> match bytesFromHex(pyHex) {
                         Err(e) -> check("hex decode " + tag + ": " + e, false),
                         Ok(pyBytes) -> match inflate(pyBytes) {
-                            Err(e) -> check("gsa inflate(py) " + tag + ": " + compressErrorToString(e), false),
-                            Ok(out) -> check("py->gsa deflate " + tag, bytesEq(out, payload)),
+                            Err(e) -> check("sdr inflate(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->sdr deflate " + tag, bytesEq(out, payload)),
                         },
                     },
                 };
 
-                // Python zlib -> Geisha zlib
+                // Python zlib -> Sidra zlib
                 match runPython(pyCompressScript, "zlib", lvlStr, payloadHex) {
                     Err(e) -> check("py zlib " + tag + ": " + e, false),
                     Ok(pyHex) -> match bytesFromHex(pyHex) {
                         Err(e) -> check("hex decode " + tag + ": " + e, false),
                         Ok(pyBytes) -> match zlibDecompress(pyBytes) {
-                            Err(e) -> check("gsa zlib(py) " + tag + ": " + compressErrorToString(e), false),
-                            Ok(out) -> check("py->gsa zlib " + tag, bytesEq(out, payload)),
+                            Err(e) -> check("sdr zlib(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->sdr zlib " + tag, bytesEq(out, payload)),
                         },
                     },
                 };
 
-                // Python gzip -> Geisha gzip
+                // Python gzip -> Sidra gzip
                 match runPython(pyCompressScript, "gzip", lvlStr, payloadHex) {
                     Err(e) -> check("py gzip " + tag + ": " + e, false),
                     Ok(pyHex) -> match bytesFromHex(pyHex) {
                         Err(e) -> check("hex decode " + tag + ": " + e, false),
                         Ok(pyBytes) -> match gzipDecompress(pyBytes) {
-                            Err(e) -> check("gsa gzip(py) " + tag + ": " + compressErrorToString(e), false),
-                            Ok(out) -> check("py->gsa gzip " + tag, bytesEq(out, payload)),
+                            Err(e) -> check("sdr gzip(py) " + tag + ": " + compressErrorToString(e), false),
+                            Ok(out) -> check("py->sdr gzip " + tag, bytesEq(out, payload)),
                         },
                     },
                 };
@@ -246,11 +246,11 @@ def testLargeMultiBlockViaFile(): Void = {
         match cellGet(cur) {
             Cons(lvl, rest) -> {
                 let tag = "large_100k@L" + intToStr(lvl);
-                // Geisha compress -> Geisha decompress + check size
+                // Sidra compress -> Sidra decompress + check size
                 match gzipCompressLevel(big, lvl) {
-                    Err(e) -> check("gsa gzip " + tag + ": " + compressErrorToString(e), false),
+                    Err(e) -> check("sdr gzip " + tag + ": " + compressErrorToString(e), false),
                     Ok(g) -> match gzipDecompress(g) {
-                        Err(e) -> check("gsa gunzip " + tag + ": " + compressErrorToString(e), false),
+                        Err(e) -> check("sdr gunzip " + tag + ": " + compressErrorToString(e), false),
                         Ok(out) -> check("roundtrip " + tag, bytesEq(out, big)),
                     },
                 };
@@ -260,7 +260,7 @@ def testLargeMultiBlockViaFile(): Void = {
         }
     };
 
-    // Cross-verify 100KB gzip Geisha->Python with exact length + CRC32 match
+    // Cross-verify 100KB gzip Sidra->Python with exact length + CRC32 match
     match gzipCompressLevel(big, 6) {
         Err(e) -> check("large gzip L6: " + compressErrorToString(e), false),
         Ok(g) -> {
@@ -272,16 +272,16 @@ def testLargeMultiBlockViaFile(): Void = {
                 Err(e) -> check("py verify 100k gzip: " + e, false),
                 Ok(pyRes) -> {
                     let expected = intToStr(bytesLen(big)) + ":" + u32ToHex(crc32(big));
-                    checkStrEq("gsa->py 100k gzip len+crc32", pyRes, expected)
+                    checkStrEq("sdr->py 100k gzip len+crc32", pyRes, expected)
                 },
             }
         },
     };
 
-    // Cross-verify Python-compressed 100KB gzip -> Geisha decompress
+    // Cross-verify Python-compressed 100KB gzip -> Sidra decompress
     let pyGenBig =
         "import gzip, zlib\n"
-        + "buf = (b'Geisha multi-block 100KB interop test 0123456789!\\n' * 1200) + bytes([i & 255 for i in range(40000)])\n"
+        + "buf = (b'Sidra multi-block 100KB interop test 0123456789!\\n' * 1200) + bytes([i & 255 for i in range(40000)])\n"
         + "gz = gzip.compress(buf, compresslevel=6, mtime=0)\n"
         + "print(f'{len(buf)}:{zlib.crc32(buf) & 0xffffffff:08x}:{gz.hex()}')\n";
     match runPython(pyGenBig, "", "", "") {
@@ -293,9 +293,9 @@ def testLargeMultiBlockViaFile(): Void = {
                 Cons(lenStr, Cons(crcHex, Cons(gzHex, Nil))) -> match bytesFromHex(gzHex) {
                     Err(e) -> check("hex decode py 100k gzip: " + e, false),
                     Ok(gzBytes) -> match gzipDecompress(gzBytes) {
-                        Err(e) -> check("py->gsa 100k gzip: " + compressErrorToString(e), false),
+                        Err(e) -> check("py->sdr 100k gzip: " + compressErrorToString(e), false),
                         Ok(dec) -> checkStrEq(
-                            "py->gsa 100k gzip len+crc32",
+                            "py->sdr 100k gzip len+crc32",
                             intToStr(bytesLen(dec)) + ":" + u32ToHex(crc32(dec)),
                             lenStr + ":" + crcHex
                         ),
@@ -316,7 +316,7 @@ def testPythonGzipFancyAndCorrupt(): Void = {
             Err(e) -> check("hex decode fancy gzip: " + e, false),
             Ok(pyGzip) -> {
                 match gzipDecompress(pyGzip) {
-                    Err(e) -> check("gsa decompress py FNAME+multi-member: " + compressErrorToString(e), false),
+                    Err(e) -> check("sdr decompress py FNAME+multi-member: " + compressErrorToString(e), false),
                     Ok(out) -> check("py FNAME+multi-member gzip", bytesEq(out, bytesConcat(p1, p2))),
                 };
                 // Corrupt middle byte and last byte -> must return Err
@@ -337,7 +337,7 @@ def testPythonGzipFancyAndCorrupt(): Void = {
 
 def main(): Void = {
     verifyPayloadInterop("empty", bytesEmpty(), [0, 1, 6, 9]);
-    verifyPayloadInterop("short_ascii", bytesFromString("Hello, Geisha compress.gsa!"), [0, 1, 6, 9]);
+    verifyPayloadInterop("short_ascii", bytesFromString("Hello, Sidra compress.sdr!"), [0, 1, 6, 9]);
     verifyPayloadInterop("all_256_binary", makeAll256(4), [0, 1, 6, 9]);
     verifyPayloadInterop("repetitive_12k", makeRepetitiveBytes(200), [0, 1, 6, 9]);
     verifyPayloadInterop("random_8k", makePrngBytes(8192, 424242), [0, 1, 6, 9]);

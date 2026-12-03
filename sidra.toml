@@ -1,0 +1,5 @@
+name = "compress"
+version = "0.2.0"
+tests = ["tests/spec.sdr", "tests/interop.sdr", "tests/send.sdr"]
+
+[deps]

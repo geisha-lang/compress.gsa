@@ -1,4 +1,4 @@
-// Comprehensive pure-Geisha unit tests for `compress` (portable across native, js, wasm32).
+// Comprehensive pure-Sidra unit tests for `compress` (portable across native, js, wasm32).
 
 use std.result.{Result, Ok, Err}
 use std.str.{intToStr}
@@ -164,7 +164,7 @@ def testRoundtripAllLevels(label: String, payload: Bytes): Void = {
 def testCoreRoundtrips(): Void = {
     testRoundtripAllLevels("empty", bytesEmpty());
     testRoundtripAllLevels("single", bytesFromList([42]));
-    testRoundtripAllLevels("hello", bytesFromString("Hello, Geisha compress.gsa!"));
+    testRoundtripAllLevels("hello", bytesFromString("Hello, Sidra compress.sdr!"));
     testRoundtripAllLevels("rle_aaa", bytesRepeat(97, 2000));
     testRoundtripAllLevels("all_bytes", makeAllBytes(4));
     let rep = makeRepetitiveText(200);
@@ -199,19 +199,19 @@ def testCoreRoundtrips(): Void = {
 }
 
 def testKnownExternalVectors(): Void = {
-    // Python3: zlib.compress(b"Hello, Geisha!").hex()
-    match bytesFromHex("789cf348cdc9c9d751704fcd2cce4854040023f804b3") {
+    // Python3: zlib.compress(b"Hello, Sidra!").hex()
+    match bytesFromHex("789cf348cdc9c9d75108ce4c294a5404001f3c0455") {
         Ok(z) -> match zlibDecompress(z) {
-            Ok(out) -> checkStrEq("python zlib vector", bytesToString(out), "Hello, Geisha!"),
+            Ok(out) -> checkStrEq("python zlib vector", bytesToString(out), "Hello, Sidra!"),
             Err(e) -> check("python zlib vector: " + compressErrorToString(e), false),
         },
         Err(_) -> check("hex decode", false),
     };
 
-    // Python3: gzip.compress(b"Hello, Geisha!", mtime=0).hex()
-    match bytesFromHex("1f8b08000000000002fff348cdc9c9d751704fcd2cce48540400578f38380e000000") {
+    // Python3: gzip.compress(b"Hello, Sidra!", mtime=0).hex()
+    match bytesFromHex("1f8b08000000000002fff348cdc9c9d75108ce4c294a5404001a0626e60d000000") {
         Ok(g) -> match gzipDecompress(g) {
-            Ok(out) -> checkStrEq("python gzip vector", bytesToString(out), "Hello, Geisha!"),
+            Ok(out) -> checkStrEq("python gzip vector", bytesToString(out), "Hello, Sidra!"),
             Err(e) -> check("python gzip vector: " + compressErrorToString(e), false),
         },
         Err(_) -> check("hex decode gzip", false),
@@ -579,7 +579,7 @@ def main(): Void = {
     let p = cellGet(passed);
     printLn("compress spec: " + intToStr(p) + " passed, " + intToStr(f) + " failed");
     if (f > 0) {
-        // Trigger non-zero exit without sys.proc so spec.gsa remains portable to JS/Wasm32
+        // Trigger non-zero exit without sys.proc so spec.sdr remains portable to JS/Wasm32
         let _ = arrayGet(arrayNew(1, 0), -1);
         ()
     } else ()

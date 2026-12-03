@@ -1,4 +1,4 @@
-/// Pure-Geisha DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952), CRC-32, and Adler-32 library (`compress`).
+/// Pure-Sidra DEFLATE (RFC 1951), zlib (RFC 1950), gzip (RFC 1952), CRC-32, and Adler-32 library (`compress`).
 ///
 /// Zero external C FFI dependencies; portable across `native` (Linux / macOS / Windows),
 /// `wasm32`, and `js` targets.
@@ -93,7 +93,7 @@ pub verified def compressErrorToString(err: CompressError): String = match err {
 
 /// Binary-safe byte buffer (`Bytes`) and growable builder (`ByteBuf`).
 ///
-/// Unlike Geisha `String` (which is NUL-terminated), `Bytes` safely stores arbitrary
+/// Unlike Sidra `String` (which is NUL-terminated), `Bytes` safely stores arbitrary
 /// unsigned bytes `0..255` including `0x00`, and is portable across `native`, `wasm32`,
 /// and `js` with zero C FFI dependencies.
 
@@ -394,7 +394,7 @@ pub verified def bytesFromString(s: String): Bytes = {
 }
 
 /// Convert a `Bytes` buffer into a `String`.
-/// Note: Geisha strings are NUL-terminated; prefer `Bytes` for binary payloads containing `0x00`.
+/// Note: Sidra strings are NUL-terminated; prefer `Bytes` for binary payloads containing `0x00`.
 pub verified def bytesToString(bs: Bytes): String = match bs {
     MkBytes(arr, n) -> iaBytesToString(arr, n),
 }
@@ -813,7 +813,7 @@ pub verified def u32ToHex(v: Int): String = {
 // RFC 1951 DEFLATE (Inflate & Deflate)
 // ===========================================================================
 
-/// Pure-Geisha RFC 1951 DEFLATE compression and decompression.
+/// Pure-Sidra RFC 1951 DEFLATE compression and decompression.
 ///
 /// Supports:
 /// - Decompression (`inflate`, `inflateAt`): BTYPE=00 (Stored), BTYPE=01 (Fixed Huffman),
@@ -2608,7 +2608,7 @@ pub verified def deflateList(bs: List Int): List Int =
 // RFC 1950 zlib Framing
 // ===========================================================================
 
-/// Pure-Geisha RFC 1950 zlib framing (CMF/FLG header + DEFLATE stream + Adler-32 trailer).
+/// Pure-Sidra RFC 1950 zlib framing (CMF/FLG header + DEFLATE stream + Adler-32 trailer).
 
 verified def zlibFlevel(level: Int): Int =
     if (level <= 1) 0
@@ -2707,7 +2707,7 @@ pub verified def zlibDecompressList(bs: List Int): Result (List Int) CompressErr
 // RFC 1952 gzip Framing
 // ===========================================================================
 
-/// Pure-Geisha RFC 1952 gzip framing (header + optional fields + DEFLATE + CRC32/ISIZE trailer).
+/// Pure-Sidra RFC 1952 gzip framing (header + optional fields + DEFLATE + CRC32/ISIZE trailer).
 /// Supports single-member and concatenated multi-member gzip streams.
 
 verified def readU16LE(input: Bytes, off: Int): Int =
